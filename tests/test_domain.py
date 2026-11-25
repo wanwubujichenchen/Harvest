@@ -204,13 +204,14 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(session.window_mode, "independent")
 
     def test_lucky_is_rejected_in_first_release(self) -> None:
-        with self.assertRaises(ValidationError):
-            Config.model_validate(
-                {
-                    "session": {"window_title": "x"},
-                    "policy": {"allowed_types": ["lucky"]},
-                }
-            )
+        for type_name in ("lucky", "exclusive", "voice", "password"):
+            with self.assertRaises(ValidationError):
+                Config.model_validate(
+                    {
+                        "session": {"window_title": "x"},
+                        "policy": {"allowed_types": [type_name]},
+                    }
+                )
 
     def test_low_poll_interval_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):
