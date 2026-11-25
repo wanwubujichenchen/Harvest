@@ -284,6 +284,12 @@ class UiaPerception:
         candidates: list[Candidate] = []
         visible_rows = 0
         row_count = len(rows)
+        # automatic 只关心最后几行；减少后台窗口的 UIA 查询次数，降低卡顿。
+        first_ordinal = 0
+        if self.config.app.mode == "automatic":
+            first_ordinal = max(
+                0, row_count - self.config.perception.fresh_row_window - 1
+            )
         for ordinal, row in enumerate(rows):
             row_rect = rect_of(row)
             if self.config.perception.visible_only and not rect_visible(
@@ -291,6 +297,8 @@ class UiaPerception:
             ):
                 continue
             visible_rows += 1
+            if ordinal < first_ordinal:
+                continue
 
             card = find_descendant(
                 row,
