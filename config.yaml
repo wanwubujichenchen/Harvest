@@ -17,7 +17,7 @@ session:
   id: test-group
   window_title: "QQ"        # 主窗口模式：QQ 主窗口标题
   window_mode: main         # main=主窗口内嵌聊天；independent=独立群窗口
-  target_chat: "示例群"
+  target_chat: "示例群"   # 群号 123456781；QQ 辅助功能树不暴露群号，按群名自动切换
   account_scope: primary
   self_name: "示例用户"   # 当前账号昵称；确认后用于 skip_self
 policy:
