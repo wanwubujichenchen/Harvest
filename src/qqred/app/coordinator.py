@@ -1,0 +1,672 @@
+"""M1 只读观察协调器：扫描、分类、去重、记录；不执行任何点击。"""
+
+from __future__ import annotations
+
+import hashlib
+import sqlite3
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+from qqred.adapters.jsonl_log import JsonlLogger
+from qqred.adapters.uia_action import UiaAction
+from qqred.adapters.uia_perception import UiaPerception
+from qqred.adapters.window import (
+    WindowInfo,
+    foreground_hwnd,
+    is_foreground,
+    last_input_age_ms,
+    nudge_mouse,
+    process_path,
+    set_foreground,
+    show_window,
+)
+from qqred.app.grab import GrabRunner
+from qqred.config import Config
+from qqred.domain.models import Candidate, CardState, CardType, PerceptionError, ScanResult
+from qqred.domain.policy import ActionBudget, is_recent_row, should_skip_self
+
+
+@dataclass
+class CandidateRecord:
+    first_seen: datetime
+    last_seen: datetime
+    last_state: CardState
+    last_type: CardType
+    title: str | None
+    sender: str | None
+    message_row_id: str | None
+
+
+class CandidateRegistry:
+    def __init__(self, ttl_seconds: int) -> None:
+        self.ttl_seconds = ttl_seconds
+        self.records: dict[str, CandidateRecord] = {}
+
+    def observe(self, candidate: Candidate) -> tuple[str | None, CandidateRecord]:
+        record = self.records.get(candidate.message_key)
+        if record is None:
+            record = CandidateRecord(
+                first_seen=candidate.first_seen,
+                last_seen=candidate.last_seen,
+                last_state=candidate.state,
+                last_type=candidate.card_type,
+                title=candidate.title,
+                sender=candidate.sender,
+                message_row_id=candidate.message_row_id,
+            )
+            self.records[candidate.message_key] = record
+            return "candidate_discovered", record
+
+        record.last_seen = candidate.last_seen
+        if record.last_state != candidate.state or record.last_type != candidate.card_type:
+            record.last_state = candidate.state
+            record.last_type = candidate.card_type
+            return "candidate_state_changed", record
+        return None, record
+
+    def prune(self, now: datetime) -> int:
+        expired = [
+            key
+            for key, record in self.records.items()
+            if (now - record.last_seen).total_seconds() > self.ttl_seconds
+        ]
+        for key in expired:
+            self.records.pop(key, None)
+        return len(expired)
+
+
+def _hash_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+
+
+class ObserveRunner:
+    def __init__(
+        self,
+        config: Config,
+        perception: UiaPerception,
+        logger: JsonlLogger,
+        run_id: str,
+        grab_runner: GrabRunner | None = None,
+        approved_keys: set[str] | None = None,
+        non_interactive: bool = False,
+        action: UiaAction | None = None,
+    ) -> None:
+        self.config = config
+        self.perception = perception
+        self.logger = logger
+        self.run_id = run_id
+        self.registry = CandidateRegistry(config.policy.candidate_ttl_seconds)
+        self.window: WindowInfo | None = None
+        self._filtered_logged: dict[str, tuple[str, datetime]] = {}
+        self.grab_runner = grab_runner
+        self.action = action
+        self._last_scroll_at = 0.0
+        self._last_bottom_log = 0.0
+        self._restore_hwnd: int | None = None
+        self._focus_captured_at: float | None = None
+        self._restore_pending_logged = False
+        self._restore_deadline = 0.0
+        self._focus_hold_until = 0.0
+        self._self_input_at = -999.0
+        self._declined: set[str] = set()
+        self._attempt_skipped: set[str] = set()
+        self.approved_keys = approved_keys or set()
+        self.non_interactive = non_interactive
+        self.action_budget = (
+            ActionBudget(
+                max_per_hour=config.policy.max_actions_per_hour,
+                max_per_day=config.policy.max_actions_per_day,
+                cooldown_seconds=config.policy.cooldown_seconds,
+                quiet_hours=config.policy.quiet_hours,
+            )
+            if config.app.mode == "automatic"
+            else None
+        )
+        self._auto_blocked: dict[str, tuple[str, datetime]] = {}
+
+    def _auto_reason(self, candidate: Candidate) -> str | None:
+        if not self.config.policy.allow_automatic:
+            return "automatic_disabled"
+        if candidate.card_type != CardType.NORMAL:
+            return "type"
+        if candidate.state != CardState.UNOPENED:
+            return "state"
+        if not candidate.identity_stable:
+            return "identity_unstable"
+        if not is_recent_row(
+            candidate.row_index,
+            candidate.row_count,
+            self.config.perception.fresh_row_window,
+        ):
+            return "stale_row"
+        if candidate.confidence < self.config.policy.min_confidence:
+            return "low_confidence"
+        if self.config.perception.pause_on_user_active:
+            age = last_input_age_ms()
+            if age < self.config.action.respect_user_input_ms:
+                return "user_active"
+        if self.action_budget is None:
+            return "no_budget"
+        return self.action_budget.check(datetime.now())
+
+    def _log_auto_blocked_once(self, candidate: Candidate, reason: str) -> None:
+        previous = self._auto_blocked.get(candidate.message_key)
+        if previous is not None and previous[0] == reason:
+            return
+        self._auto_blocked[candidate.message_key] = (reason, datetime.now())
+        self.logger.log(
+            "auto_blocked",
+            message_key=candidate.message_key,
+            reason=reason,
+            card_type=candidate.card_type.value,
+            state=candidate.state.value,
+        )
+
+    def _approve(self, candidate: Candidate) -> bool:
+        if candidate.message_key in self.approved_keys:
+            print(f"[已批准] message_key={candidate.message_key}")
+            return True
+        if self.non_interactive:
+            print(f"[跳过] 未批准的候选 message_key={candidate.message_key}")
+            return False
+        print()
+        print("=" * 68)
+        print(
+            f"候选: {candidate.card_type.value} | {candidate.title or '<无标题>'} | "
+            f"{candidate.state.value}"
+        )
+        print(
+            f"发送者: {candidate.sender!r} | row_id: {candidate.message_row_id} | "
+            f"rect: {candidate.bbox}"
+        )
+        print("=" * 68)
+        try:
+            answer = input("领取这个红包? [y/N]: ").strip().lower()
+        except EOFError:
+            return False
+        return answer in {"y", "yes"}
+
+    def _log_filtered_once(self, candidate: Candidate, reason: str) -> None:
+        now = datetime.now()
+        previous = self._filtered_logged.get(candidate.message_key)
+        if previous is not None and previous[0] == reason:
+            return
+        self._filtered_logged[candidate.message_key] = (reason, now)
+        self.logger.log(
+            "candidate_filtered",
+            message_key=candidate.message_key,
+            reason=reason,
+            card_type=candidate.card_type.value,
+            state=candidate.state.value,
+        )
+
+    def _candidate_fields(self, candidate: Candidate, record: CandidateRecord | None = None) -> dict:
+        store_text = self.config.privacy.store_message_text
+        first_seen = record.first_seen if record else candidate.first_seen
+        return {
+            "message_key": candidate.message_key,
+            "message_row_id": candidate.message_row_id,
+            "row_index": candidate.row_index,
+            "row_count": candidate.row_count,
+            "sender": candidate.sender if store_text else _hash_text(candidate.sender),
+            "title": candidate.title if store_text else _hash_text(candidate.title),
+            "title_len": len(candidate.title) if candidate.title else 0,
+            "state": candidate.state.value,
+            "card_type": candidate.card_type.value,
+            "confidence": candidate.confidence,
+            "identity_stable": candidate.identity_stable,
+            "bbox": candidate.bbox,
+            "first_seen": first_seen.isoformat(timespec="seconds"),
+            "last_seen": candidate.last_seen.isoformat(timespec="seconds"),
+            "adapter": candidate.adapter,
+            "adapter_version": candidate.adapter_version,
+        }
+
+    def _log_candidate(self, event: str, candidate: Candidate, record: CandidateRecord) -> None:
+        fields = self._candidate_fields(candidate, record)
+        self.logger.log(event, **fields)
+        state = candidate.state.value
+        type_name = candidate.card_type.value
+        title = candidate.title or "<无标题>"
+        print(
+            f"[{event}] {type_name} | {title} | {state} | "
+            f"sender={candidate.sender!r} row_id={candidate.message_row_id} "
+            f"rect={candidate.bbox} confidence={candidate.confidence:.2f}"
+        )
+
+    def _refresh_window(self) -> WindowInfo:
+        self.window = self.perception.find_target()
+        self.logger.log(
+            "window_selected",
+            pid=self.window.pid,
+            hwnd=self.window.hwnd,
+            title=self.window.title,
+            class_name=self.window.class_name,
+            rect=self.window.rect,
+            process_path=process_path(self.window.pid),
+        )
+        print(
+            f"目标窗口: pid={self.window.pid} hwnd={self.window.hwnd:#x} "
+            f"title={self.window.title!r} rect={self.window.rect}"
+        )
+        return self.window
+
+    def _health(self, attempts: int = 3) -> bool:
+        assert self.window is not None
+        report = None
+        for attempt in range(attempts):
+            report = self.perception.health_check(self.window)
+            if report.ok:
+                break
+            if report.reason == "user_active" and attempt + 1 < attempts:
+                time.sleep(0.8)
+                continue
+            break
+        assert report is not None
+        self.logger.log(
+            "health_check",
+            ok=report.ok,
+            reason=report.reason,
+            rows=report.rows,
+            visible_rows=report.visible_rows,
+        )
+        if report.ok:
+            print(f"健康检查通过: rows={report.rows} visible={report.visible_rows}")
+            return True
+        print(f"健康检查未通过: reason={report.reason} rows={report.rows} visible={report.visible_rows}")
+        return False
+
+    def _capture_foreground(self) -> None:
+        if (
+            self.config.app.mode != "automatic"
+            or not self.config.action.restore_foreground
+            or self.window is None
+        ):
+            return
+        if is_foreground(self.window.hwnd):
+            return
+        previous = foreground_hwnd()
+        if previous and previous != self.window.hwnd:
+            if self._restore_hwnd != previous:
+                self.logger.log("focus_captured", hwnd=previous)
+            self._restore_hwnd = previous
+            self._focus_captured_at = time.monotonic()
+            self._restore_pending_logged = False
+            self._restore_deadline = 0.0
+
+    def _clear_restore(self) -> None:
+        self._restore_hwnd = None
+        self._focus_captured_at = None
+        self._restore_pending_logged = False
+        self._restore_deadline = 0.0
+
+    def _mark_restored(self, target: int) -> None:
+        self._clear_restore()
+        self._focus_hold_until = (
+            time.monotonic() + self.config.action.focus_hold_seconds
+        )
+        self.logger.log("focus_restored", hwnd=target)
+        print("[自动] 已归还原前台窗口。")
+
+    def _restore_foreground(self, *, require_user_active: bool) -> None:
+        if self._restore_hwnd is None or self.window is None:
+            return
+        if not is_foreground(self.window.hwnd):
+            # 用户已经自己切换了前台，不再干预。
+            self._clear_restore()
+            return
+        if self._restore_deadline and time.monotonic() > self._restore_deadline:
+            self.logger.log("focus_restore_gave_up", hwnd=self._restore_hwnd)
+            self._clear_restore()
+            return
+        input_age = last_input_age_ms()
+        input_moment = time.monotonic() - input_age / 1000
+        self_caused = abs(input_moment - self._self_input_at) < 0.4
+        recent_input = input_age < self.config.action.respect_user_input_ms and not self_caused
+        # 聚焦有 1.2s 稳定等待，用户可能在等待期间恢复操作；按输入时刻判断。
+        interacted_since = (
+            self._focus_captured_at is not None
+            and input_moment >= self._focus_captured_at
+            and not self_caused
+        )
+        if require_user_active and not recent_input and not interacted_since:
+            return
+        target = self._restore_hwnd
+        if set_foreground(target):
+            self._mark_restored(target)
+            return
+        # 前台锁：短暂模拟一次 1px 鼠标移动获取前台权限后重试；仅用于归还。
+        nudge_mouse()
+        time.sleep(0.05)
+        if set_foreground(target):
+            self._mark_restored(target)
+            return
+        if not self._restore_pending_logged:
+            self._restore_pending_logged = True
+            self._restore_deadline = time.monotonic() + 20
+            self.logger.log("focus_restore_pending", hwnd=target)
+
+    def _try_scroll_to_bottom(self, result: ScanResult) -> bool:
+        if not self.config.action.scroll_to_bottom or self.action is None:
+            return False
+        if result.viewport is None or self.window is None:
+            return False
+        now = time.monotonic()
+        if now - self._last_scroll_at < 2.0:
+            return False
+        if (
+            self.config.perception.pause_on_user_active
+            and last_input_age_ms() < self.config.action.respect_user_input_ms
+        ):
+            return False
+        self._last_scroll_at = now
+        self._self_input_at = now
+        if self.config.session.window_mode == "main":
+            self._capture_foreground()
+            try:
+                self.window = self.perception.ensure_focus(self.window, force=True)
+            except PerceptionError:
+                return False
+        ok = self.action.scroll_to_bottom(result.viewport)
+        self.logger.log("scroll_to_bottom", ok=ok, at_bottom=result.at_bottom)
+        print("[自动] 列表不在底部，向下滚轮回到末尾。")
+        if ok:
+            time.sleep(0.6)
+            if self.config.session.window_mode == "main":
+                self._restore_foreground(require_user_active=False)
+        return ok
+
+    def run(
+        self,
+        *,
+        once: bool = False,
+        duration_seconds: float | None = None,
+        debug: bool = False,
+    ) -> int:
+        self.logger.log(
+            "run_started",
+            mode=self.config.app.mode,
+            config=self.config.model_dump(mode="json"),
+        )
+        print(
+            f"运行: mode={self.config.app.mode} poll={self.config.perception.poll_interval_ms}ms "
+            f"allowed_types={[item.value for item in self.config.policy.allowed_types]}"
+        )
+        print(f"日志: {self.logger.path}")
+        if self.config.app.mode == "observe":
+            print("本模式只读，不产生点击；按 Ctrl+C 停止。")
+        elif self.config.app.mode == "assist":
+            print("人工确认模式：只有输入 y 后才会产生一次领取动作；Ctrl+C 停止。")
+        else:
+            print("自动模式：仅普通/未领取候选；受频率、冷却、静默时段和用户空闲约束。")
+
+        try:
+            self._refresh_window()
+        except PerceptionError as exc:
+            self.logger.log("run_failed", reason=exc.reason, message=str(exc))
+            print(f"启动失败: {exc.reason}: {exc}")
+            return 2
+
+        if self.config.session.window_mode == "main":
+            assert self.window is not None
+            previous = foreground_hwnd()
+            if (
+                self.config.action.restore_foreground
+                and previous
+                and previous != self.window.hwnd
+            ):
+                self._restore_hwnd = previous
+            show_window(self.window.hwnd)
+            time.sleep(0.4)
+            try:
+                self.window = self.perception.find_target()
+            except PerceptionError:
+                pass
+            target_chat = self.config.session.target_chat or ""
+            if self.action is not None:
+                ready = self.action.ensure_chat(self.window, target_chat)
+                self.logger.log("chat_selected", chat=target_chat, ok=ready)
+                print(f"目标会话: {target_chat!r} {'已就绪' if ready else '切换失败'}")
+                if not ready:
+                    self._restore_foreground(require_user_active=False)
+                    return 1
+            else:
+                current = self.perception.active_chat(self.window)
+                if current != target_chat:
+                    self.logger.log(
+                        "chat_mismatch", expected=target_chat, actual=current
+                    )
+                    print(
+                        f"当前会话为 {current!r}，不是目标 {target_chat!r}；"
+                        "observe 不会自动切换，请手动切换后重启。"
+                    )
+                    self._restore_foreground(require_user_active=False)
+                    return 1
+            self._restore_foreground(require_user_active=False)
+
+        if not self._health():
+            if once:
+                self.logger.log("run_stopped", reason="health_check_failed")
+                return 2
+            print("健康检查失败，持续观察仍会重试；如长时间失败请检查窗口/辅助功能参数。")
+
+        started = time.monotonic()
+        last_summary = 0.0
+        error_count = 0
+        deferred_count = 0
+        try:
+            while True:
+                if duration_seconds is not None and time.monotonic() - started >= duration_seconds:
+                    break
+                if self.config.app.mode == "automatic" and self.logger.failed:
+                    print("[自动] 审计日志不可写，已停止自动动作。")
+                    return 1
+                if time.monotonic() < self._focus_hold_until:
+                    # 刚把前台还给用户，短时间内不再抢占。
+                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    continue
+                if (
+                    self.config.app.mode == "automatic"
+                    and self.window is not None
+                    and not is_foreground(self.window.hwnd)
+                    and last_input_age_ms() < self.config.action.auto_focus_idle_ms
+                ):
+                    # 用户仍在操作，不抢前台；等真正空闲再扫描。
+                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    continue
+                assert self.window is not None
+                try:
+                    if self.config.session.window_mode != "main":
+                        self._capture_foreground()
+                    self.window = self.perception.ensure_focus(self.window)
+                    result = self.perception.scan(self.window)
+                    error_count = 0
+                    deferred_count = 0
+                    self._restore_foreground(require_user_active=True)
+                except PerceptionError as exc:
+                    error_count += 1
+                    event = "scan_deferred" if exc.reason == "user_active" else "scan_failed"
+                    self.logger.log(event, reason=exc.reason, message=str(exc), error_count=error_count)
+                    print(f"[{event}] {exc.reason}: {exc}")
+                    if exc.reason == "user_active":
+                        deferred_count += 1
+                        if once and deferred_count >= 5:
+                            return 2
+                        time.sleep(0.8)
+                        continue
+                    if exc.reason in {
+                        "window_not_found",
+                        "message_list_missing",
+                        "ml_list_missing",
+                        "no_message_rows",
+                        "no_visible_rows",
+                    }:
+                        self.perception.invalidate()
+                        try:
+                            self._refresh_window()
+                        except PerceptionError as refresh_exc:
+                            self.logger.log(
+                                "window_refresh_failed",
+                                reason=refresh_exc.reason,
+                                message=str(refresh_exc),
+                            )
+                    if once:
+                        return 2
+                    time.sleep(max(0.5, self.config.perception.poll_interval_ms / 1000))
+                    continue
+
+                if self.config.app.mode == "automatic" and result.at_bottom is not True:
+                    if self._try_scroll_to_bottom(result):
+                        continue
+                    bottom_now = time.monotonic()
+                    if bottom_now - self._last_bottom_log >= 10.0:
+                        self._last_bottom_log = bottom_now
+                        self.logger.log(
+                            "auto_blocked",
+                            reason="not_at_bottom",
+                            at_bottom=result.at_bottom,
+                        )
+                        print("[自动] 消息列表不在底部，跳过本轮；不上滚历史。")
+                    if once:
+                        break
+                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    continue
+
+                for candidate in result.candidates:
+                    if should_skip_self(
+                        candidate.sender,
+                        self.config.session.self_name,
+                        self.config.policy.skip_self,
+                    ):
+                        self._log_filtered_once(candidate, "self")
+                        continue
+                    if candidate.card_type not in self.config.policy.allowed_types:
+                        self._log_filtered_once(candidate, "type")
+                        continue
+                    if candidate.state != CardState.UNOPENED:
+                        self._log_filtered_once(candidate, candidate.state.value)
+                        continue
+                    event, record = self.registry.observe(candidate)
+                    if event:
+                        self._log_candidate(event, candidate, record)
+
+                    if self.grab_runner is not None:
+                        # 已尝试过的候选（含人工复核后的 unknown）不再入队，
+                        # 也绝不能消耗自动模式的频率额度。
+                        try:
+                            already_attempted = self.grab_runner.store.has_attempt(
+                                candidate.message_key
+                            )
+                        except (sqlite3.Error, OSError) as exc:
+                            self.logger.log(
+                                "store_failed",
+                                stage="has_attempt",
+                                message_key=candidate.message_key,
+                                message=str(exc),
+                            )
+                            print(f"[暂停] 尝试记录读取失败: {exc}")
+                            return 1
+                        if already_attempted:
+                            if candidate.message_key not in self._attempt_skipped:
+                                self._attempt_skipped.add(candidate.message_key)
+                                attempt = self.grab_runner.store.get(candidate.message_key)
+                                self.logger.log(
+                                    "candidate_already_attempted",
+                                    message_key=candidate.message_key,
+                                    status=attempt.status if attempt else None,
+                                )
+                            continue
+
+                    if self.config.app.mode == "automatic":
+                        if self.grab_runner is None:
+                            continue
+                        reason = self._auto_reason(candidate)
+                        if reason:
+                            self._log_auto_blocked_once(candidate, reason)
+                            continue
+                        assert self.action_budget is not None
+                        self.action_budget.record(datetime.now())
+                        if self.config.session.window_mode == "main":
+                            self._capture_foreground()
+                        if not self.grab_runner.grab(
+                            self.window, candidate, force_focus=False
+                        ):
+                            self.logger.log(
+                                "run_paused",
+                                reason="grab_unsafe",
+                                message_key=candidate.message_key,
+                            )
+                            print("已暂停：领取结果不明确，请人工核对后再启动。")
+                            return 1
+                        if self.config.session.window_mode == "main":
+                            self._restore_foreground(require_user_active=False)
+                        continue
+
+                    if self.grab_runner is not None:
+                        if candidate.message_key in self._declined:
+                            continue
+                        if not self._approve(candidate):
+                            self._declined.add(candidate.message_key)
+                            self.logger.log(
+                                "candidate_declined",
+                                message_key=candidate.message_key,
+                            )
+                            continue
+                        self._declined.add(candidate.message_key)
+                        if not self.grab_runner.grab(self.window, candidate):
+                            self.logger.log(
+                                "run_paused",
+                                reason="grab_unsafe",
+                                message_key=candidate.message_key,
+                            )
+                            print("已暂停：领取结果不明确，请人工核对后再启动。")
+                            return 1
+
+                now = time.monotonic()
+                if debug or now - last_summary >= 10.0:
+                    pruned = self.registry.prune(datetime.now())
+                    self._filtered_logged = {
+                        key: value
+                        for key, value in self._filtered_logged.items()
+                        if (datetime.now() - value[1]).total_seconds()
+                        <= self.config.policy.candidate_ttl_seconds
+                    }
+                    self._auto_blocked = {
+                        key: value
+                        for key, value in self._auto_blocked.items()
+                        if (datetime.now() - value[1]).total_seconds()
+                        <= self.config.policy.candidate_ttl_seconds
+                    }
+                    self.logger.log(
+                        "scan_summary",
+                        rows=result.rows,
+                        visible_rows=result.visible_rows,
+                        candidates=len(result.candidates),
+                        at_bottom=result.at_bottom,
+                        elapsed_ms=round(result.elapsed_ms, 2),
+                        registry_size=len(self.registry.records),
+                        pruned=pruned,
+                    )
+                    print(
+                        f"[扫描] rows={result.rows} visible={result.visible_rows} "
+                        f"candidates={len(result.candidates)} at_bottom={result.at_bottom} "
+                        f"elapsed={result.elapsed_ms:.1f}ms tracked={len(self.registry.records)}"
+                    )
+                    last_summary = now
+
+                if once:
+                    break
+                time.sleep(self.config.perception.poll_interval_ms / 1000)
+        except KeyboardInterrupt:
+            self.logger.log("run_stopped", reason="keyboard_interrupt")
+            print("\n已停止。")
+            return 0
+        finally:
+            self._restore_foreground(require_user_active=False)
+            self.logger.log("run_finished", reason="completed")
+
+        return 0

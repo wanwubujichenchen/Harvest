@@ -1,0 +1,354 @@
+from __future__ import annotations
+
+import sqlite3
+import tempfile
+import unittest
+from datetime import datetime, timedelta
+from decimal import Decimal
+from pathlib import Path
+
+from qqred.adapters.attempt_store import AttemptStore
+from qqred.adapters.jsonl_log import JsonlLogger
+from qqred.adapters.uia_action import classify_result, parse_amount
+from qqred.adapters.window import WindowInfo
+from qqred.app.grab import GrabRunner
+from qqred.config import Config, SessionConfig
+from qqred.domain.models import (
+    Candidate,
+    CardState,
+    CardType,
+    GrabResult,
+    GrabStatus,
+    HealthReport,
+)
+from qqred.domain.policy import ActionBudget, in_quiet_hours
+
+
+class ResultParsingTest(unittest.TestCase):
+    def test_parse_amount(self) -> None:
+        self.assertEqual(parse_amount("0.01"), Decimal("0.01"))
+        self.assertEqual(parse_amount("¥ 1.23"), Decimal("1.23"))
+        self.assertIsNone(parse_amount("无金额"))
+
+    def test_classify_success(self) -> None:
+        self.assertEqual(
+            classify_result("已存入手机QQ钱包余额"), GrabStatus.SUCCESS
+        )
+
+    def test_classify_finished(self) -> None:
+        self.assertEqual(
+            classify_result("手慢了，红包已被领完"), GrabStatus.FINISHED
+        )
+
+    def test_classify_expired(self) -> None:
+        self.assertEqual(classify_result("该红包已过期"), GrabStatus.EXPIRED)
+
+    def test_classify_unknown(self) -> None:
+        self.assertEqual(classify_result("恭喜发财"), GrabStatus.UNKNOWN)
+
+
+class AttemptStoreTest(unittest.TestCase):
+    def test_lifecycle(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AttemptStore(Path(tmp) / "attempts.sqlite3")
+            try:
+                store.start("key-1", "row-1")
+                self.assertTrue(store.has_attempt("key-1"))
+                store.mark_input_issued("key-1")
+                store.finish(
+                    "key-1", GrabStatus.SUCCESS, amount=Decimal("0.01")
+                )
+                record = store.get("key-1")
+                self.assertIsNotNone(record)
+                assert record is not None
+                self.assertTrue(record.input_issued)
+                self.assertEqual(record.status, GrabStatus.SUCCESS.value)
+                self.assertEqual(record.amount, "0.01")
+            finally:
+                store.close()
+
+    def test_pending_attempt_becomes_unknown(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AttemptStore(Path(tmp) / "attempts.sqlite3")
+            try:
+                store.start("key-2", "row-2")
+                store.mark_input_issued("key-2")
+                recovered = store.mark_pending_unknown()
+                self.assertEqual(recovered, 1)
+                record = store.get("key-2")
+                assert record is not None
+                self.assertEqual(record.status, GrabStatus.UNKNOWN.value)
+                self.assertEqual(record.error, "recovered_pending")
+                self.assertEqual(store.count_status(GrabStatus.UNKNOWN), 1)
+            finally:
+                store.close()
+
+
+class QuietHoursTest(unittest.TestCase):
+    def test_overnight_range(self) -> None:
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 23, 45), ["23:30-07:30"])
+        )
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 6, 0), ["23:30-07:30"])
+        )
+        self.assertFalse(
+            in_quiet_hours(datetime(2026, 1, 1, 12, 0), ["23:30-07:30"])
+        )
+
+    def test_daytime_range(self) -> None:
+        self.assertTrue(
+            in_quiet_hours(datetime(2026, 1, 1, 9, 0), ["08:00-10:00"])
+        )
+        self.assertFalse(
+            in_quiet_hours(datetime(2026, 1, 1, 10, 0), ["08:00-10:00"])
+        )
+
+
+class ActionBudgetTest(unittest.TestCase):
+    def test_cooldown_and_hourly_limit(self) -> None:
+        budget = ActionBudget(
+            max_per_hour=2, cooldown_seconds=3, quiet_hours=[]
+        )
+        start = datetime(2026, 1, 1, 12, 0, 0)
+        self.assertIsNone(budget.check(start))
+        budget.record(start)
+        self.assertEqual(
+            budget.check(start + timedelta(seconds=1)), "cooldown"
+        )
+        self.assertIsNone(budget.check(start + timedelta(seconds=4)))
+        budget.record(start + timedelta(seconds=4))
+        self.assertEqual(
+            budget.check(start + timedelta(seconds=8)), "hourly_limit"
+        )
+
+    def test_zero_max_means_unlimited(self) -> None:
+        budget = ActionBudget(
+            max_per_hour=0, cooldown_seconds=0, quiet_hours=[]
+        )
+        start = datetime(2026, 1, 1, 12, 0, 0)
+        for index in range(50):
+            moment = start + timedelta(seconds=index)
+            self.assertIsNone(budget.check(moment))
+            budget.record(moment)
+
+    def test_daily_limit(self) -> None:
+        budget = ActionBudget(
+            max_per_hour=0, cooldown_seconds=0, quiet_hours=[], max_per_day=2
+        )
+        start = datetime(2026, 1, 1, 12, 0, 0)
+        budget.record(start)
+        budget.record(start + timedelta(seconds=10))
+        self.assertEqual(
+            budget.check(start + timedelta(seconds=20)), "daily_limit"
+        )
+        self.assertIsNone(budget.check(start + timedelta(seconds=86401)))
+
+    def test_quiet_hours_block(self) -> None:
+        budget = ActionBudget(
+            max_per_hour=10, cooldown_seconds=0, quiet_hours=["23:30-07:30"]
+        )
+        self.assertEqual(
+            budget.check(datetime(2026, 1, 1, 23, 45)), "quiet_hours"
+        )
+        self.assertIsNone(budget.check(datetime(2026, 1, 1, 12, 0)))
+
+
+WINDOW = WindowInfo(
+    pid=1, hwnd=2, title="测试群", class_name="Chrome_WidgetWin_1",
+    rect=(0, 0, 100, 100), control=None,
+)
+
+
+def make_candidate(message_key: str = "key-1") -> Candidate:
+    now = datetime(2026, 11, 24, 23, 0, 0)
+    return Candidate(
+        session_id="test-group",
+        account_scope="primary",
+        message_key=message_key,
+        message_row_id="row-1",
+        row_index=14,
+        row_count=15,
+        sender="tester",
+        time_text=None,
+        card_text="普通红包,恭喜发财",
+        title="恭喜发财",
+        state=CardState.UNOPENED,
+        card_type=CardType.NORMAL,
+        confidence=1.0,
+        identity_stable=True,
+        bbox=(0, 0, 10, 10),
+        first_seen=now,
+        last_seen=now,
+        adapter="windows_uia",
+        adapter_version="test",
+    )
+
+
+class FakeLogger:
+    def __init__(self) -> None:
+        self.events: list[tuple[str, dict]] = []
+        self.failed = False
+        self.path = Path("unused.jsonl")
+
+    def log(self, event: str, **fields) -> None:
+        self.events.append((event, fields))
+
+
+class FakeStore:
+    def __init__(self, fail_on: set[str] | None = None) -> None:
+        self.fail_on = fail_on or set()
+        self.finished: list[tuple[str, GrabStatus, dict]] = []
+
+    def has_attempt(self, message_key: str) -> bool:
+        return False
+
+    def start(self, message_key: str, message_row_id: str | None) -> None:
+        if "start" in self.fail_on:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    def mark_input_issued(self, message_key: str) -> None:
+        if "mark_input_issued" in self.fail_on:
+            raise sqlite3.OperationalError("disk I/O error")
+
+    def finish(self, message_key: str, status: GrabStatus, **kwargs) -> None:
+        if "finish" in self.fail_on:
+            raise sqlite3.OperationalError("disk I/O error")
+        self.finished.append((message_key, status, kwargs))
+
+
+class FakePerception:
+    def ensure_focus(self, window: WindowInfo, force: bool = True) -> WindowInfo:
+        return window
+
+
+class FakeAction:
+    def __init__(self) -> None:
+        self.invokes = 0
+        self.result = GrabResult(
+            status=GrabStatus.SUCCESS,
+            amount=Decimal("0.01"),
+            raw_text="已存入手机QQ钱包余额",
+            latency_ms=0,
+        )
+
+    def invoke(self, window: WindowInfo, candidate: Candidate) -> None:
+        self.invokes += 1
+
+    def wait_result(self, window: WindowInfo, timeout_ms: int):
+        return object()
+
+    def read_result(self, popup, timeout_ms: int) -> GrabResult:
+        return self.result
+
+    def close(self, window: WindowInfo, popup) -> bool:
+        return True
+
+
+class AuditFailureTest(unittest.TestCase):
+    def _runner(self, store: FakeStore, action: FakeAction, logger: FakeLogger):
+        config = Config(session=SessionConfig(window_title="测试群"))
+        return GrabRunner(config, FakePerception(), action, store, logger)
+
+    def test_store_start_failure_blocks_input(self) -> None:
+        action = FakeAction()
+        logger = FakeLogger()
+        store = FakeStore(fail_on={"start"})
+        runner = self._runner(store, action, logger)
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(action.invokes, 0)
+        self.assertIn("store_failed", [event for event, _ in logger.events])
+
+    def test_input_marker_failure_blocks_input(self) -> None:
+        action = FakeAction()
+        store = FakeStore(fail_on={"mark_input_issued"})
+        runner = self._runner(store, action, FakeLogger())
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(action.invokes, 0)
+        self.assertEqual(len(store.finished), 1)
+        self.assertEqual(store.finished[0][1], GrabStatus.UNKNOWN)
+        self.assertEqual(
+            store.finished[0][2]["error"], "audit_failed_before_input"
+        )
+
+    def test_finish_failure_pauses_after_invoke(self) -> None:
+        action = FakeAction()
+        logger = FakeLogger()
+        store = FakeStore(fail_on={"finish"})
+        runner = self._runner(store, action, logger)
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(action.invokes, 1)
+        self.assertIn("store_failed", [event for event, _ in logger.events])
+        self.assertIn("grab_finished", [event for event, _ in logger.events])
+
+
+class LoggerFailureTest(unittest.TestCase):
+    def test_write_failure_sets_flag_without_raising(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            stamp = datetime.now().strftime("%Y%m%d")
+            (Path(tmp) / f"events-{stamp}.jsonl").mkdir()
+            logger = JsonlLogger(Path(tmp), "run", "session")
+            logger.log("probe", value=1)
+            self.assertTrue(logger.failed)
+
+    def test_normal_write_keeps_flag_clear(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            logger = JsonlLogger(Path(tmp), "run", "session")
+            logger.log("probe", value=1)
+            self.assertFalse(logger.failed)
+            self.assertTrue(logger.path.exists())
+
+
+class FakeRunPerception:
+    def find_target(self) -> WindowInfo:
+        return WINDOW
+
+    def health_check(self, window: WindowInfo) -> HealthReport:
+        return HealthReport(ok=True, reason=None, rows=1, visible_rows=1)
+
+
+class StaleElementToleranceTest(unittest.TestCase):
+    def test_rows_skip_child_with_stale_property(self) -> None:
+        from qqred.adapters.uia_perception import UiaPerception
+
+        class StaleChild:
+            @property
+            def ClassName(self) -> str:
+                raise RuntimeError("stale element")
+
+        class RowChild:
+            ClassName = "ml-item"
+
+        class FakeMessageList:
+            def GetChildren(self):
+                return [StaleChild(), RowChild()]
+
+        perception = UiaPerception(
+            Config(session=SessionConfig(window_title="测试群"))
+        )
+        rows = perception._rows(FakeMessageList())
+        self.assertEqual(len(rows), 1)
+        self.assertIsInstance(rows[0], RowChild)
+
+
+class AutomaticAuditGateTest(unittest.TestCase):
+    def test_automatic_pauses_when_log_unwritable(self) -> None:
+        from qqred.app.coordinator import ObserveRunner
+
+        config = Config(session=SessionConfig(window_title="测试群"))
+        config.app.mode = "automatic"
+        config.policy.allow_automatic = True
+        logger = FakeLogger()
+        logger.failed = True
+        runner = ObserveRunner(
+            config,
+            FakeRunPerception(),
+            logger,
+            "run",
+            grab_runner=None,
+        )
+        self.assertEqual(runner.run(duration_seconds=1), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

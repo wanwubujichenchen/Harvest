@@ -1,0 +1,21 @@
+# 运行时数据与取证产物（含聊天正文，不进入版本库）
+data/
+artifacts/
+.screenshots/
+
+# 第三方参考副本（MaaFramework），不属于本项目源码
+external/
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+build/
+dist/
+.venv/
+venv/
+
+# 本地环境
+.env
+*.log
+*.sqlite3

@@ -1,0 +1,228 @@
+"""配置加载与校验。"""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+
+from qqred.domain.models import CardType
+
+
+class AppConfig(BaseModel):
+    mode: Literal["observe", "assist", "automatic"] = "observe"
+    start_paused: bool = False
+    data_dir: Path = Path("./data")
+
+
+class PlatformConfig(BaseModel):
+    adapter: str = "windows_uia"
+    process_name: str = "QQ.exe"
+    window_class: str = "Chrome_WidgetWin_1"
+    expected_launcher_version: str = ""
+    expected_app_version: str = ""
+    require_accessibility_flag: bool = True
+
+    @field_validator("adapter")
+    @classmethod
+    def _known_adapter(cls, value: str) -> str:
+        if value != "windows_uia":
+            raise ValueError("首版只支持 windows_uia 适配器")
+        return value
+
+
+class SessionConfig(BaseModel):
+    id: str = "test-group"
+    window_title: str
+    window_mode: Literal["independent", "main"] = "independent"
+    target_chat: str | None = None
+    account_scope: str = "primary"
+    self_name: str | None = None
+
+    @model_validator(mode="after")
+    def _main_mode_requires_chat(self) -> "SessionConfig":
+        if self.window_mode == "main" and not (self.target_chat or "").strip():
+            raise ValueError("window_mode=main 时必须配置 target_chat")
+        return self
+
+
+class PolicyConfig(BaseModel):
+    allowed_types: list[CardType] = Field(default_factory=lambda: [CardType.NORMAL])
+    skip_self: bool = True
+    cooldown_seconds: int = 3
+    max_actions_per_hour: int = 0  # 0 表示不限制，仅保留冷却
+    max_actions_per_day: int = 0   # 0 表示不限制
+    quiet_hours: list[str] = Field(default_factory=list)
+    candidate_ttl_seconds: int = 600
+    min_confidence: float = 0.98
+    allow_automatic: bool = False
+
+    @field_validator("allowed_types")
+    @classmethod
+    def _first_release_types(cls, value: list[CardType]) -> list[CardType]:
+        unsupported = [item for item in value if item != CardType.NORMAL]
+        if unsupported:
+            names = ", ".join(item.value for item in unsupported)
+            raise ValueError(f"首版只支持普通红包，不支持: {names}")
+        if not value:
+            raise ValueError("allowed_types 不能为空")
+        return value
+
+    @field_validator("cooldown_seconds", "candidate_ttl_seconds")
+    @classmethod
+    def _positive_int(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("必须为正整数")
+        return value
+
+    @field_validator("max_actions_per_hour", "max_actions_per_day")
+    @classmethod
+    def _non_negative_int(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("上限不能为负；0 表示不限制")
+        return value
+
+    @field_validator("min_confidence")
+    @classmethod
+    def _confidence_range(cls, value: float) -> float:
+        if not 0.9 <= value <= 1.0:
+            raise ValueError("min_confidence 必须在 0.9 到 1.0 之间")
+        return value
+
+    @field_validator("quiet_hours")
+    @classmethod
+    def _quiet_hours_format(cls, value: list[str]) -> list[str]:
+        pattern = re.compile(r"^\d{2}:\d{2}-\d{2}:\d{2}$")
+        for item in value:
+            if not pattern.match(item):
+                raise ValueError(f"quiet_hours 格式应为 HH:MM-HH:MM: {item}")
+        return value
+
+
+class PerceptionConfig(BaseModel):
+    poll_interval_ms: int = 200
+    visible_only: bool = True
+    focus_before_scan: bool = True
+    focus_settle_ms: int = 1200
+    pause_on_user_active: bool = True
+    fresh_row_window: int = 3
+    bottom_tolerance_px: int = 2
+
+    @field_validator("poll_interval_ms")
+    @classmethod
+    def _poll_floor(cls, value: int) -> int:
+        if value < 100:
+            raise ValueError("poll_interval_ms 不得低于 100")
+        return value
+
+    @field_validator("focus_settle_ms")
+    @classmethod
+    def _settle_non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("focus_settle_ms 不能为负")
+        return value
+
+    @field_validator("fresh_row_window")
+    @classmethod
+    def _fresh_window_positive(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("fresh_row_window 必须为正")
+        return value
+
+    @field_validator("bottom_tolerance_px")
+    @classmethod
+    def _bottom_tolerance_non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("bottom_tolerance_px 不能为负")
+        return value
+
+
+class ActionConfig(BaseModel):
+    activate_timeout_ms: int = 1000
+    dialog_timeout_ms: int = 1500
+    result_timeout_ms: int = 2000
+    max_attempts_per_candidate: int = 1
+    respect_user_input_ms: int = 500
+    scroll_to_bottom: bool = False
+    scroll_notches: int = 5
+    restore_foreground: bool = False
+    focus_hold_seconds: int = 10
+    auto_focus_idle_ms: int = 2000
+
+    @field_validator("focus_hold_seconds", "auto_focus_idle_ms")
+    @classmethod
+    def _focus_hold_non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("不能为负")
+        return value
+
+    @field_validator("scroll_notches")
+    @classmethod
+    def _scroll_notches_positive(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("scroll_notches 必须为正")
+        return value
+
+    @field_validator("activate_timeout_ms", "dialog_timeout_ms", "result_timeout_ms")
+    @classmethod
+    def _positive_timeout(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("超时必须为正")
+        return value
+
+    @field_validator("max_attempts_per_candidate")
+    @classmethod
+    def _one_attempt(cls, value: int) -> int:
+        if value != 1:
+            raise ValueError("首版同一候选只允许一次尝试")
+        return value
+
+    @field_validator("respect_user_input_ms")
+    @classmethod
+    def _non_negative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("respect_user_input_ms 不能为负")
+        return value
+
+
+class PrivacyConfig(BaseModel):
+    save_screenshots_on_failure: bool = False
+    retention_days: int = 14
+    store_message_text: bool = False
+
+    @field_validator("retention_days")
+    @classmethod
+    def _positive_retention(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("retention_days 必须为正")
+        return value
+
+
+class Config(BaseModel):
+    schema_version: int = 1
+    app: AppConfig = Field(default_factory=AppConfig)
+    platform: PlatformConfig = Field(default_factory=PlatformConfig)
+    session: SessionConfig
+    policy: PolicyConfig = Field(default_factory=PolicyConfig)
+    perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
+    action: ActionConfig = Field(default_factory=ActionConfig)
+    privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+
+    @model_validator(mode="after")
+    def _schema(self) -> "Config":
+        if self.schema_version != 1:
+            raise ValueError(f"不支持的 schema_version: {self.schema_version}")
+        return self
+
+
+def load_config(path: Path) -> Config:
+    if not path.exists():
+        raise FileNotFoundError(f"配置文件不存在: {path}")
+    raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    try:
+        return Config.model_validate(raw)
+    except ValidationError:
+        raise

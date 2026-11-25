@@ -1,0 +1,21 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "money-cliker"
+version = "1.0.0"
+description = "QQ 群普通红包自动领取（Windows UIA，单账号单群）"
+requires-python = ">=3.11"
+dependencies = [
+    "uiautomation>=2.0.29",
+    "comtypes>=1.5.0",
+    "pydantic>=2.6",
+    "PyYAML>=6.0",
+]
+
+[project.scripts]
+qqred = "qqred.main:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]

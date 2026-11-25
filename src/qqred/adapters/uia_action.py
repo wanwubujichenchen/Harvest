@@ -1,0 +1,395 @@
+"""UIA 动作适配器：Invoke 卡片、读取结果、关闭结果弹窗、向下回到底部。"""
+
+from __future__ import annotations
+
+import ctypes
+import re
+import time
+from ctypes import wintypes
+from decimal import Decimal, InvalidOperation
+from typing import Any
+
+import uiautomation as auto
+
+from qqred.adapters.window import (
+    WindowInfo,
+    find_descendant,
+    get_children,
+    rect_of,
+)
+from qqred.config import Config
+from qqred.domain.models import (
+    ActionError,
+    Candidate,
+    CardState,
+    CardType,
+    GrabResult,
+    GrabStatus,
+)
+from qqred.domain.policy import parse_card_name, rect_visible
+
+MESSAGE_AREA_CLASS = "chat-msg-area__vlist"
+MESSAGE_LIST_CLASS = "ml-list"
+MESSAGE_ITEM_CLASS = "ml-item"
+CARD_CLASS = "lucky-money__bg"
+POPUP_CLASSES = ("send-lucky-money-dialog", "q-popup__main")
+CLOSE_ICON_CLASS = "lucky-money-close-icon"
+PRICE_CLASS = "price"
+STATUS_CLASS = "save-word"
+
+_AMOUNT = re.compile(r"(\d+(?:\.\d{1,2})?)")
+
+INPUT_MOUSE = 0
+MOUSEEVENTF_WHEEL = 0x0800
+WHEEL_DELTA = 120
+
+
+class _MOUSEINPUT(ctypes.Structure):
+    _fields_ = [
+        ("dx", wintypes.LONG),
+        ("dy", wintypes.LONG),
+        ("mouseData", wintypes.DWORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", wintypes.WPARAM),
+    ]
+
+
+class _KEYBDINPUT(ctypes.Structure):
+    _fields_ = [
+        ("wVk", wintypes.WORD),
+        ("wScan", wintypes.WORD),
+        ("dwFlags", wintypes.DWORD),
+        ("time", wintypes.DWORD),
+        ("dwExtraInfo", wintypes.WPARAM),
+    ]
+
+
+class _HARDWAREINPUT(ctypes.Structure):
+    _fields_ = [
+        ("uMsg", wintypes.DWORD),
+        ("wParamL", wintypes.WORD),
+        ("wParamH", wintypes.WORD),
+    ]
+
+
+class _INPUTUNION(ctypes.Union):
+    _fields_ = [("mi", _MOUSEINPUT), ("ki", _KEYBDINPUT), ("hi", _HARDWAREINPUT)]
+
+
+class _INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("union", _INPUTUNION)]
+
+
+def parse_amount(text: str | None) -> Decimal | None:
+    match = _AMOUNT.search(text or "")
+    if not match:
+        return None
+    try:
+        return Decimal(match.group(1))
+    except InvalidOperation:
+        return None
+
+
+def classify_result(text: str | None) -> GrabStatus:
+    value = text or ""
+    if any(marker in value for marker in ("已存入", "余额", "领取成功")):
+        return GrabStatus.SUCCESS
+    if any(marker in value for marker in ("已领完", "手慢了", "已被领完")):
+        return GrabStatus.FINISHED
+    if "已领取" in value:
+        return GrabStatus.ALREADY_TAKEN
+    if "已过期" in value:
+        return GrabStatus.EXPIRED
+    if any(marker in value for marker in ("专属", "口令", "语音")):
+        return GrabStatus.SKIPPED
+    if "网络" in value:
+        return GrabStatus.NETWORK_ERROR
+    return GrabStatus.UNKNOWN
+
+
+def _first_text(control: Any | None) -> str | None:
+    if control is None:
+        return None
+    name = (control.Name or "").strip()
+    if name:
+        return name
+    child = find_descendant(
+        control,
+        lambda node: node.ControlTypeName == "TextControl"
+        and bool((node.Name or "").strip()),
+        max_depth=4,
+    )
+    return (child.Name or "").strip() if child is not None else None
+
+
+def _collect_texts(control: Any, max_nodes: int = 200) -> list[str]:
+    texts: list[str] = []
+
+    def walk(node: Any, depth: int) -> None:
+        if len(texts) >= max_nodes or depth > 12:
+            return
+        try:
+            name = (node.Name or "").strip()
+            if name and node.ControlTypeName in (
+                "TextControl",
+                "ButtonControl",
+                "HyperlinkControl",
+            ):
+                if name not in texts:
+                    texts.append(name)
+        except Exception:
+            pass
+        for child in get_children(node):
+            walk(child, depth + 1)
+
+    walk(control, 0)
+    return texts
+
+
+class UiaAction:
+    def __init__(self, config: Config) -> None:
+        self.config = config
+
+    def _message_list(self, window: WindowInfo) -> Any:
+        area = find_descendant(
+            window.control,
+            lambda node: MESSAGE_AREA_CLASS in (node.ClassName or ""),
+            max_depth=30,
+        )
+        if area is None:
+            raise ActionError("message_list_missing", "未找到消息列表容器")
+        message_list = find_descendant(
+            area,
+            lambda node: MESSAGE_LIST_CLASS in (node.ClassName or ""),
+            max_depth=3,
+        )
+        if message_list is None:
+            raise ActionError("ml_list_missing", "未找到 ml-list")
+        return area, message_list
+
+    def _find_row(self, window: WindowInfo, candidate: Candidate) -> Any:
+        if not candidate.message_row_id:
+            raise ActionError("row_id_missing", "候选没有稳定的 AutomationId")
+        _, message_list = self._message_list(window)
+        for row in get_children(message_list):
+            if MESSAGE_ITEM_CLASS not in (row.ClassName or ""):
+                continue
+            if (row.AutomationId or "").strip() == candidate.message_row_id:
+                return row
+        raise ActionError("row_missing", "未找到候选所在的消息行")
+
+    def find_card(self, window: WindowInfo, candidate: Candidate) -> Any:
+        row = self._find_row(window, candidate)
+        card = find_descendant(
+            row,
+            lambda node: CARD_CLASS in (node.ClassName or ""),
+            max_depth=8,
+        )
+        if card is None:
+            raise ActionError("card_missing", "消息行中没有红包卡片")
+        info = parse_card_name(card.Name or "")
+        if info.card_type != CardType.NORMAL:
+            raise ActionError("candidate_type_changed", f"卡片类型变为 {info.card_type.value}")
+        if info.state != CardState.UNOPENED:
+            raise ActionError("candidate_stale", f"卡片状态变为 {info.state.value}")
+        area, _ = self._message_list(window)
+        if not rect_visible(rect_of(card), rect_of(area)):
+            raise ActionError("candidate_not_visible", "卡片不在可视区域")
+        return card
+
+    def invoke(self, window: WindowInfo, candidate: Candidate) -> None:
+        card = self.find_card(window, candidate)
+        pattern = card.GetPattern(auto.PatternId.InvokePattern)
+        if pattern is None:
+            raise ActionError("invoke_unavailable", "卡片不支持 Invoke")
+        try:
+            pattern.Invoke()
+        except Exception as exc:
+            raise ActionError("invoke_failed", f"Invoke 失败: {exc}") from exc
+
+    def _invoke(self, control: Any) -> bool:
+        pattern = control.GetPattern(auto.PatternId.InvokePattern)
+        if pattern is None:
+            return False
+        try:
+            pattern.Invoke()
+            return True
+        except Exception:
+            return False
+
+    def _chat_header(self, window: WindowInfo) -> str | None:
+        node = find_descendant(
+            window.control,
+            lambda child: "chat-header__contact-name" in (child.ClassName or ""),
+            max_depth=25,
+        )
+        if node is None:
+            return None
+        return (node.Name or "").strip() or None
+
+    def _session_name(self, item: Any) -> str | None:
+        text = find_descendant(
+            item,
+            lambda child: child.ControlTypeName == "TextControl"
+            and bool((child.Name or "").strip()),
+            max_depth=6,
+        )
+        if text is None:
+            return None
+        return (text.Name or "").strip() or None
+
+    def ensure_chat(self, window: WindowInfo, chat_name: str) -> bool:
+        """确保主窗口当前显示目标群；必要时先返回再 Invoke 会话项。"""
+        if self._chat_header(window) == chat_name:
+            return True
+        back = find_descendant(
+            window.control,
+            lambda child: "list-back" in (child.ClassName or ""),
+            max_depth=25,
+        )
+        if back is not None:
+            self._invoke(back)
+            time.sleep(0.8)
+        area = find_descendant(
+            window.control,
+            lambda child: "recent-contact-list" in (child.ClassName or ""),
+            max_depth=25,
+        )
+        if area is None:
+            return False
+        for item in get_children(area):
+            if "recent-contact-item" not in (item.ClassName or ""):
+                continue
+            if self._session_name(item) == chat_name:
+                if not self._invoke(item):
+                    return False
+                time.sleep(1.0)
+                return self._chat_header(window) == chat_name
+        return False
+
+    def find_popup(self, window: WindowInfo) -> Any | None:
+        return find_descendant(
+            window.control,
+            lambda node: any(
+                class_name in (node.ClassName or "") for class_name in POPUP_CLASSES
+            ),
+            max_depth=30,
+        )
+
+    def wait_result(self, window: WindowInfo, timeout_ms: int) -> Any | None:
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000
+        while time.monotonic() < deadline:
+            popup = self.find_popup(window)
+            if popup is not None:
+                return popup
+            time.sleep(0.1)
+        return None
+
+    def read_result(self, popup: Any, timeout_ms: int = 2000) -> GrabResult:
+        deadline = time.monotonic() + max(0, timeout_ms) / 1000
+        amount: Decimal | None = None
+        status_text: str | None = None
+        while time.monotonic() < deadline:
+            price_node = find_descendant(
+                popup,
+                lambda node: PRICE_CLASS in (node.ClassName or ""),
+                max_depth=6,
+            )
+            amount_text = _first_text(price_node)
+            amount = parse_amount(amount_text)
+
+            status_node = find_descendant(
+                popup,
+                lambda node: STATUS_CLASS in (node.ClassName or ""),
+                max_depth=6,
+            )
+            status_text = _first_text(status_node)
+            if status_text or amount is not None:
+                break
+            time.sleep(0.1)
+
+        joined_text = " | ".join(_collect_texts(popup))
+        if not status_text and joined_text:
+            status_text = joined_text
+
+        status = classify_result(status_text)
+        if amount is None and status == GrabStatus.SUCCESS:
+            amount = parse_amount(joined_text)
+        return GrabResult(
+            status=status,
+            amount=amount,
+            raw_text=status_text,
+            latency_ms=0,
+        )
+
+    def close(self, window: WindowInfo, popup: Any) -> bool:
+        close_icon = find_descendant(
+            popup,
+            lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
+            max_depth=6,
+        )
+        if close_icon is None:
+            close_icon = find_descendant(
+                window.control,
+                lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
+                max_depth=30,
+            )
+        if close_icon is None:
+            return False
+        pattern = close_icon.GetPattern(auto.PatternId.InvokePattern)
+        if pattern is None:
+            return False
+        try:
+            pattern.Invoke()
+        except Exception:
+            return False
+        deadline = time.monotonic() + 1.5
+        while time.monotonic() < deadline:
+            if self.find_popup(window) is None:
+                return True
+            time.sleep(0.1)
+        return False
+
+    def card_state(self, window: WindowInfo, candidate: Candidate) -> CardState | None:
+        try:
+            row = self._find_row(window, candidate)
+        except ActionError:
+            return None
+        card = find_descendant(
+            row,
+            lambda node: CARD_CLASS in (node.ClassName or ""),
+            max_depth=8,
+        )
+        if card is None:
+            return None
+        return parse_card_name(card.Name or "").state
+
+    def scroll_to_bottom(self, viewport: tuple[int, int, int, int]) -> bool:
+        """在消息列表可视区中心向下滚轮，仅用于回到列表底部，不向上翻历史。"""
+        left, top, right, bottom = viewport
+        center_x = (left + right) // 2
+        center_y = (top + bottom) // 2
+        notches = self.config.action.scroll_notches
+        delta = (-WHEEL_DELTA) & 0xFFFFFFFF
+        inputs = (_INPUT * notches)()
+        for index in range(notches):
+            inputs[index].type = INPUT_MOUSE
+            inputs[index].union.mi = _MOUSEINPUT(
+                0, 0, delta, MOUSEEVENTF_WHEEL, 0, 0
+            )
+        user32 = ctypes.WinDLL("user32", use_last_error=True)
+        user32.SendInput.argtypes = [
+            wintypes.UINT,
+            ctypes.POINTER(_INPUT),
+            ctypes.c_int,
+        ]
+        user32.SendInput.restype = wintypes.UINT
+        origin = wintypes.POINT()
+        user32.GetCursorPos(ctypes.byref(origin))
+        user32.SetCursorPos(center_x, center_y)
+        try:
+            sent = user32.SendInput(notches, inputs, ctypes.sizeof(_INPUT))
+        finally:
+            user32.SetCursorPos(origin.x, origin.y)
+        return sent == notches

@@ -1,0 +1,58 @@
+schema_version: 1
+
+app:
+  mode: observe
+  start_paused: false
+  data_dir: ./data
+
+platform:
+  adapter: windows_uia
+  process_name: QQ.exe
+  window_class: Chrome_WidgetWin_1
+  expected_launcher_version: "9.9.33.51802"
+  expected_app_version: "9.9.37-54395"
+  require_accessibility_flag: true
+
+session:
+  id: test-group
+  window_title: "QQ"        # 主窗口模式：QQ 主窗口标题
+  window_mode: main         # main=主窗口内嵌聊天；independent=独立群窗口
+  target_chat: "示例群"
+  account_scope: primary
+  self_name: "示例用户"   # 当前账号昵称；确认后用于 skip_self
+policy:
+  allowed_types: [normal]   # 首版只做普通红包
+  skip_self: false          # M1 用自己发的测试红包观察，生产改 true
+  cooldown_seconds: 3
+  max_actions_per_hour: 0   # 0 表示不限制；冷却和静默时段仍然生效
+  max_actions_per_day: 0    # 0 表示不限制；按滚动 24 小时统计
+  quiet_hours: ["23:30-07:30"]
+  candidate_ttl_seconds: 600
+  min_confidence: 0.98
+  allow_automatic: true     # M3 实机测试期间临时开启，测试后改回 false
+
+perception:
+  poll_interval_ms: 200
+  visible_only: true
+  focus_before_scan: true
+  focus_settle_ms: 1200
+  pause_on_user_active: true
+  fresh_row_window: 3      # automatic 只处理最后 3 行
+  bottom_tolerance_px: 2   # 滚动条距底部的容差
+
+action:
+  activate_timeout_ms: 1000
+  dialog_timeout_ms: 1500
+  result_timeout_ms: 2000
+  max_attempts_per_candidate: 1
+  respect_user_input_ms: 500
+  scroll_to_bottom: true   # 列表离开底部时向下滚轮回到末尾；不向上翻历史
+  scroll_notches: 5
+  restore_foreground: true # automatic 抢占前台后，用户恢复操作时归还原窗口
+  focus_hold_seconds: 10   # 归还原窗口后暂停抢前台的时间，避免来回抢焦点
+  auto_focus_idle_ms: 2000 # 用户空闲多久后才抢占前台；避免打字间隙被抢
+
+privacy:
+  save_screenshots_on_failure: false
+  retention_days: 14
+  store_message_text: false
