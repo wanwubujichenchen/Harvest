@@ -1,4 +1,4 @@
-"""M1 观察器入口。"""
+"""CLI 入口：观察、人工确认与自动领取。"""
 
 from __future__ import annotations
 

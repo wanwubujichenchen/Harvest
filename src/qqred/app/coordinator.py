@@ -1,13 +1,15 @@
-"""M1 只读观察协调器：扫描、分类、去重、记录；不执行任何点击。"""
+"""运行协调器：扫描、去重、过滤、记录，并按模式执行领取。"""
 
 from __future__ import annotations
 
 import hashlib
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Callable
 
 from qqred.adapters.jsonl_log import JsonlLogger
 from qqred.adapters.uia_action import UiaAction
@@ -94,6 +96,8 @@ class ObserveRunner:
         approved_keys: set[str] | None = None,
         non_interactive: bool = False,
         action: UiaAction | None = None,
+        reporter: Callable[[str], None] | None = None,
+        approver: Callable[[Candidate], bool] | None = None,
     ) -> None:
         self.config = config
         self.perception = perception
@@ -104,6 +108,9 @@ class ObserveRunner:
         self._filtered_logged: dict[str, tuple[str, datetime]] = {}
         self.grab_runner = grab_runner
         self.action = action
+        self._reporter = reporter or print
+        self.approver = approver
+        self._stop = threading.Event()
         self._last_scroll_at = 0.0
         self._last_bottom_log = 0.0
         self._restore_hwnd: int | None = None
@@ -127,6 +134,16 @@ class ObserveRunner:
             else None
         )
         self._auto_blocked: dict[str, tuple[str, datetime]] = {}
+
+    def stop(self) -> None:
+        """请求停止；循环在下一次检查点退出，供 GUI 停止按钮使用。"""
+        self._stop.set()
+
+    def _report(self, message: str = "") -> None:
+        self._reporter(message)
+
+    def _sleep(self, seconds: float) -> None:
+        self._stop.wait(max(0.0, seconds))
 
     def _auto_reason(self, candidate: Candidate) -> str | None:
         if not self.config.policy.allow_automatic:
@@ -168,22 +185,32 @@ class ObserveRunner:
 
     def _approve(self, candidate: Candidate) -> bool:
         if candidate.message_key in self.approved_keys:
-            print(f"[已批准] message_key={candidate.message_key}")
+            self._report(f"[已批准] message_key={candidate.message_key}")
             return True
+        if self.approver is not None:
+            try:
+                return bool(self.approver(candidate))
+            except Exception as exc:
+                self.logger.log(
+                    "approval_failed",
+                    message_key=candidate.message_key,
+                    message=str(exc),
+                )
+                return False
         if self.non_interactive:
-            print(f"[跳过] 未批准的候选 message_key={candidate.message_key}")
+            self._report(f"[跳过] 未批准的候选 message_key={candidate.message_key}")
             return False
-        print()
-        print("=" * 68)
-        print(
+        self._report()
+        self._report("=" * 68)
+        self._report(
             f"候选: {candidate.card_type.value} | {candidate.title or '<无标题>'} | "
             f"{candidate.state.value}"
         )
-        print(
+        self._report(
             f"发送者: {candidate.sender!r} | row_id: {candidate.message_row_id} | "
             f"rect: {candidate.bbox}"
         )
-        print("=" * 68)
+        self._report("=" * 68)
         try:
             answer = input("领取这个红包? [y/N]: ").strip().lower()
         except EOFError:
@@ -232,7 +259,7 @@ class ObserveRunner:
         state = candidate.state.value
         type_name = candidate.card_type.value
         title = candidate.title or "<无标题>"
-        print(
+        self._report(
             f"[{event}] {type_name} | {title} | {state} | "
             f"sender={candidate.sender!r} row_id={candidate.message_row_id} "
             f"rect={candidate.bbox} confidence={candidate.confidence:.2f}"
@@ -249,7 +276,7 @@ class ObserveRunner:
             rect=self.window.rect,
             process_path=process_path(self.window.pid),
         )
-        print(
+        self._report(
             f"目标窗口: pid={self.window.pid} hwnd={self.window.hwnd:#x} "
             f"title={self.window.title!r} rect={self.window.rect}"
         )
@@ -275,9 +302,9 @@ class ObserveRunner:
             visible_rows=report.visible_rows,
         )
         if report.ok:
-            print(f"健康检查通过: rows={report.rows} visible={report.visible_rows}")
+            self._report(f"健康检查通过: rows={report.rows} visible={report.visible_rows}")
             return True
-        print(f"健康检查未通过: reason={report.reason} rows={report.rows} visible={report.visible_rows}")
+        self._report(f"健康检查未通过: reason={report.reason} rows={report.rows} visible={report.visible_rows}")
         return False
 
     def _capture_foreground(self) -> None:
@@ -310,7 +337,7 @@ class ObserveRunner:
             time.monotonic() + self.config.action.focus_hold_seconds
         )
         self.logger.log("focus_restored", hwnd=target)
-        print("[自动] 已归还原前台窗口。")
+        self._report("[自动] 已归还原前台窗口。")
 
     def _restore_foreground(self, *, require_user_active: bool) -> None:
         if self._restore_hwnd is None or self.window is None:
@@ -373,7 +400,7 @@ class ObserveRunner:
                 return False
         ok = self.action.scroll_to_bottom(result.viewport)
         self.logger.log("scroll_to_bottom", ok=ok, at_bottom=result.at_bottom)
-        print("[自动] 列表不在底部，向下滚轮回到末尾。")
+        self._report("[自动] 列表不在底部，向下滚轮回到末尾。")
         if ok:
             time.sleep(0.6)
             if self.config.session.window_mode == "main":
@@ -392,23 +419,23 @@ class ObserveRunner:
             mode=self.config.app.mode,
             config=self.config.model_dump(mode="json"),
         )
-        print(
+        self._report(
             f"运行: mode={self.config.app.mode} poll={self.config.perception.poll_interval_ms}ms "
             f"allowed_types={[item.value for item in self.config.policy.allowed_types]}"
         )
-        print(f"日志: {self.logger.path}")
+        self._report(f"日志: {self.logger.path}")
         if self.config.app.mode == "observe":
-            print("本模式只读，不产生点击；按 Ctrl+C 停止。")
+            self._report("本模式只读，不产生点击；按 Ctrl+C 停止。")
         elif self.config.app.mode == "assist":
-            print("人工确认模式：只有输入 y 后才会产生一次领取动作；Ctrl+C 停止。")
+            self._report("人工确认模式：只有输入 y 后才会产生一次领取动作；Ctrl+C 停止。")
         else:
-            print("自动模式：仅普通/未领取候选；受频率、冷却、静默时段和用户空闲约束。")
+            self._report("自动模式：仅允许类型且未领取的候选；受频率、冷却、静默时段和用户空闲约束。")
 
         try:
             self._refresh_window()
         except PerceptionError as exc:
             self.logger.log("run_failed", reason=exc.reason, message=str(exc))
-            print(f"启动失败: {exc.reason}: {exc}")
+            self._report(f"启动失败: {exc.reason}: {exc}")
             return 2
 
         if self.config.session.window_mode == "main":
@@ -430,7 +457,7 @@ class ObserveRunner:
             if self.action is not None:
                 ready = self.action.ensure_chat(self.window, target_chat)
                 self.logger.log("chat_selected", chat=target_chat, ok=ready)
-                print(f"目标会话: {target_chat!r} {'已就绪' if ready else '切换失败'}")
+                self._report(f"目标会话: {target_chat!r} {'已就绪' if ready else '切换失败'}")
                 if not ready:
                     self._restore_foreground(require_user_active=False)
                     return 1
@@ -440,7 +467,7 @@ class ObserveRunner:
                     self.logger.log(
                         "chat_mismatch", expected=target_chat, actual=current
                     )
-                    print(
+                    self._report(
                         f"当前会话为 {current!r}，不是目标 {target_chat!r}；"
                         "observe 不会自动切换，请手动切换后重启。"
                     )
@@ -452,22 +479,22 @@ class ObserveRunner:
             if once:
                 self.logger.log("run_stopped", reason="health_check_failed")
                 return 2
-            print("健康检查失败，持续观察仍会重试；如长时间失败请检查窗口/辅助功能参数。")
+            self._report("健康检查失败，持续观察仍会重试；如长时间失败请检查窗口/辅助功能参数。")
 
         started = time.monotonic()
         last_summary = 0.0
         error_count = 0
         deferred_count = 0
         try:
-            while True:
+            while not self._stop.is_set():
                 if duration_seconds is not None and time.monotonic() - started >= duration_seconds:
                     break
                 if self.config.app.mode == "automatic" and self.logger.failed:
-                    print("[自动] 审计日志不可写，已停止自动动作。")
+                    self._report("[自动] 审计日志不可写，已停止自动动作。")
                     return 1
                 if time.monotonic() < self._focus_hold_until:
                     # 刚把前台还给用户，短时间内不再抢占。
-                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    self._sleep(self.config.perception.poll_interval_ms / 1000)
                     continue
                 if (
                     self.config.app.mode == "automatic"
@@ -476,7 +503,7 @@ class ObserveRunner:
                     and last_input_age_ms() < self.config.action.auto_focus_idle_ms
                 ):
                     # 用户仍在操作，不抢前台；等真正空闲再扫描。
-                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    self._sleep(self.config.perception.poll_interval_ms / 1000)
                     continue
                 assert self.window is not None
                 try:
@@ -491,12 +518,12 @@ class ObserveRunner:
                     error_count += 1
                     event = "scan_deferred" if exc.reason == "user_active" else "scan_failed"
                     self.logger.log(event, reason=exc.reason, message=str(exc), error_count=error_count)
-                    print(f"[{event}] {exc.reason}: {exc}")
+                    self._report(f"[{event}] {exc.reason}: {exc}")
                     if exc.reason == "user_active":
                         deferred_count += 1
                         if once and deferred_count >= 5:
                             return 2
-                        time.sleep(0.8)
+                        self._sleep(0.8)
                         continue
                     if exc.reason in {
                         "window_not_found",
@@ -516,7 +543,7 @@ class ObserveRunner:
                             )
                     if once:
                         return 2
-                    time.sleep(max(0.5, self.config.perception.poll_interval_ms / 1000))
+                    self._sleep(max(0.5, self.config.perception.poll_interval_ms / 1000))
                     continue
 
                 if self.config.app.mode == "automatic" and result.at_bottom is not True:
@@ -530,10 +557,10 @@ class ObserveRunner:
                             reason="not_at_bottom",
                             at_bottom=result.at_bottom,
                         )
-                        print("[自动] 消息列表不在底部，跳过本轮；不上滚历史。")
+                        self._report("[自动] 消息列表不在底部，跳过本轮；不上滚历史。")
                     if once:
                         break
-                    time.sleep(self.config.perception.poll_interval_ms / 1000)
+                    self._sleep(self.config.perception.poll_interval_ms / 1000)
                     continue
 
                 for candidate in result.candidates:
@@ -568,7 +595,7 @@ class ObserveRunner:
                                 message_key=candidate.message_key,
                                 message=str(exc),
                             )
-                            print(f"[暂停] 尝试记录读取失败: {exc}")
+                            self._report(f"[暂停] 尝试记录读取失败: {exc}")
                             return 1
                         if already_attempted:
                             if candidate.message_key not in self._attempt_skipped:
@@ -600,7 +627,7 @@ class ObserveRunner:
                                 reason="grab_unsafe",
                                 message_key=candidate.message_key,
                             )
-                            print("已暂停：领取结果不明确，请人工核对后再启动。")
+                            self._report("已暂停：领取结果不明确，请人工核对后再启动。")
                             return 1
                         if self.config.session.window_mode == "main":
                             self._restore_foreground(require_user_active=False)
@@ -623,7 +650,7 @@ class ObserveRunner:
                                 reason="grab_unsafe",
                                 message_key=candidate.message_key,
                             )
-                            print("已暂停：领取结果不明确，请人工核对后再启动。")
+                            self._report("已暂停：领取结果不明确，请人工核对后再启动。")
                             return 1
 
                 now = time.monotonic()
@@ -651,7 +678,7 @@ class ObserveRunner:
                         registry_size=len(self.registry.records),
                         pruned=pruned,
                     )
-                    print(
+                    self._report(
                         f"[扫描] rows={result.rows} visible={result.visible_rows} "
                         f"candidates={len(result.candidates)} at_bottom={result.at_bottom} "
                         f"elapsed={result.elapsed_ms:.1f}ms tracked={len(self.registry.records)}"
@@ -660,13 +687,16 @@ class ObserveRunner:
 
                 if once:
                     break
-                time.sleep(self.config.perception.poll_interval_ms / 1000)
+                self._sleep(self.config.perception.poll_interval_ms / 1000)
         except KeyboardInterrupt:
             self.logger.log("run_stopped", reason="keyboard_interrupt")
-            print("\n已停止。")
+            self._report("\n已停止。")
             return 0
         finally:
             self._restore_foreground(require_user_active=False)
-            self.logger.log("run_finished", reason="completed")
+            self.logger.log(
+                "run_finished",
+                reason="stopped" if self._stop.is_set() else "completed",
+            )
 
         return 0

@@ -63,14 +63,14 @@ if (-not (Test-Path $venvPython)) {
 
 Write-Host "安装依赖（首次可能较慢）..."
 & $venvPython -m pip install --upgrade pip --index-url $indexUrl --disable-pip-version-check
-& $venvPython -m pip install -e $PSScriptRoot --index-url $indexUrl --disable-pip-version-check
+& $venvPython -m pip install -e ".[gui]" --index-url $indexUrl --disable-pip-version-check
 if ($LASTEXITCODE -ne 0) {
     Write-Host "依赖安装失败。可换镜像重试，例如：" -ForegroundColor Yellow
     Write-Host "powershell -ExecutionPolicy Bypass -File setup.ps1 -Mirror official"
     exit 1
 }
 
-& $venvPython -c "import uiautomation, qqred; print('依赖校验通过，Money_cliker', qqred.__version__)"
+& $venvPython -c "import uiautomation, PySide6, qqred; print('依赖校验通过，Money_cliker', qqred.__version__)"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "依赖校验失败。" -ForegroundColor Red
     exit 1

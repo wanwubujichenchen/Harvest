@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, Field, field_validator, model_validator
 
 from qqred.domain.models import CardType
 
@@ -226,7 +226,13 @@ def load_config(path: Path) -> Config:
     if not path.exists():
         raise FileNotFoundError(f"配置文件不存在: {path}")
     raw = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-    try:
-        return Config.model_validate(raw)
-    except ValidationError:
-        raise
+    return Config.model_validate(raw)
+
+
+def save_config(config: Config, path: Path) -> None:
+    """保存为 YAML；GUI 修改配置后调用，注释不会保留。"""
+    payload = config.model_dump(mode="json")
+    path.write_text(
+        yaml.safe_dump(payload, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )

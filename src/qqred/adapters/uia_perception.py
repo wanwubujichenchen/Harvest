@@ -7,6 +7,22 @@ import time
 from datetime import datetime
 from typing import Any
 
+from qqred.adapters.uia_nav import (
+    SESSION_LIST_CLASS,
+    chat_header,
+    session_names,
+)
+from qqred.adapters.window import (
+    WindowInfo,
+    find_descendant,
+    find_top_windows,
+    find_windows,
+    focus_window,
+    get_children,
+    is_foreground,
+    last_input_age_ms,
+    rect_of,
+)
 from qqred.config import Config
 from qqred.domain.models import (
     Candidate,
@@ -21,17 +37,6 @@ from qqred.domain.policy import (
     make_message_key,
     parse_card_name,
     rect_visible,
-)
-from qqred.adapters.window import (
-    WindowInfo,
-    find_descendant,
-    find_top_windows,
-    find_windows,
-    focus_window,
-    get_children,
-    is_foreground,
-    last_input_age_ms,
-    rect_of,
 )
 
 MESSAGE_AREA_CLASS = "chat-msg-area__vlist"
@@ -74,7 +79,7 @@ class UiaPerception:
                 try:
                     session_list = find_descendant(
                         window.control,
-                        lambda node: "recent-contact-list" in (node.ClassName or ""),
+                        lambda node: SESSION_LIST_CLASS in (node.ClassName or ""),
                         max_depth=25,
                     )
                 except Exception:
@@ -129,14 +134,11 @@ class UiaPerception:
         return refreshed
 
     def active_chat(self, window: WindowInfo) -> str | None:
-        node = find_descendant(
-            window.control,
-            lambda child: "chat-header__contact-name" in (child.ClassName or ""),
-            max_depth=25,
-        )
-        if node is None:
-            return None
-        return (node.Name or "").strip() or None
+        return chat_header(window.control)
+
+    def list_chats(self) -> list[str]:
+        """读取主窗口会话列表中的群/联系人名称，供 GUI 选择。"""
+        return session_names(self.find_target().control)
 
     def _message_area(self, window: WindowInfo) -> Any:
         if self._cached_hwnd == window.hwnd and self._cached_area is not None:

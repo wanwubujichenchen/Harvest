@@ -119,13 +119,6 @@ def should_skip_self(
     return sender.strip() == self_name.strip()
 
 
-def format_card_type(card_type: CardType) -> str:
-    for label, value in TYPE_LABELS.items():
-        if value == card_type:
-            return label
-    return "未知类型"
-
-
 def _minutes_since_midnight(value: str) -> int:
     hour, minute = value.split(":")
     return int(hour) * 60 + int(minute)

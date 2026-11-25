@@ -11,6 +11,7 @@ from typing import Any
 
 import uiautomation as auto
 
+from qqred.adapters.uia_nav import chat_header, session_items, session_name
 from qqred.adapters.window import (
     WindowInfo,
     find_descendant,
@@ -220,30 +221,9 @@ class UiaAction:
         except Exception:
             return False
 
-    def _chat_header(self, window: WindowInfo) -> str | None:
-        node = find_descendant(
-            window.control,
-            lambda child: "chat-header__contact-name" in (child.ClassName or ""),
-            max_depth=25,
-        )
-        if node is None:
-            return None
-        return (node.Name or "").strip() or None
-
-    def _session_name(self, item: Any) -> str | None:
-        text = find_descendant(
-            item,
-            lambda child: child.ControlTypeName == "TextControl"
-            and bool((child.Name or "").strip()),
-            max_depth=6,
-        )
-        if text is None:
-            return None
-        return (text.Name or "").strip() or None
-
     def ensure_chat(self, window: WindowInfo, chat_name: str) -> bool:
         """确保主窗口当前显示目标群；必要时先返回再 Invoke 会话项。"""
-        if self._chat_header(window) == chat_name:
+        if chat_header(window.control) == chat_name:
             return True
         back = find_descendant(
             window.control,
@@ -253,21 +233,12 @@ class UiaAction:
         if back is not None:
             self._invoke(back)
             time.sleep(0.8)
-        area = find_descendant(
-            window.control,
-            lambda child: "recent-contact-list" in (child.ClassName or ""),
-            max_depth=25,
-        )
-        if area is None:
-            return False
-        for item in get_children(area):
-            if "recent-contact-item" not in (item.ClassName or ""):
-                continue
-            if self._session_name(item) == chat_name:
+        for item in session_items(window.control):
+            if session_name(item) == chat_name:
                 if not self._invoke(item):
                     return False
                 time.sleep(1.0)
-                return self._chat_header(window) == chat_name
+                return chat_header(window.control) == chat_name
         return False
 
     def find_popup(self, window: WindowInfo) -> Any | None:

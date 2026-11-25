@@ -28,3 +28,14 @@ def acquire(name: str) -> None:
         raise AlreadyRunning(name)
     # 句柄随进程生命周期持有，退出时由系统释放。
     _handle = int(handle)
+
+
+def release() -> None:
+    """释放互斥量；GUI 每次运行结束后调用，允许修改会话后再次启动。"""
+    global _handle
+    if _handle is None:
+        return
+    try:
+        ctypes.windll.kernel32.CloseHandle(wintypes.HANDLE(_handle))
+    finally:
+        _handle = None

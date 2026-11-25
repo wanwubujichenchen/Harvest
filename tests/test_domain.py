@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -7,7 +8,7 @@ from pathlib import Path
 from pydantic import ValidationError
 
 from qqred.app.coordinator import CandidateRegistry
-from qqred.config import Config, SessionConfig, load_config
+from qqred.config import Config, SessionConfig, load_config, save_config
 from qqred.domain.models import Candidate, CardState, CardType
 from qqred.domain.policy import (
     candidate_confidence,
@@ -221,6 +222,22 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(
             config.policy.allowed_types, [CardType.NORMAL, CardType.LUCKY]
         )
+
+    def test_save_config_roundtrip(self) -> None:
+        config = Config(
+            session=SessionConfig(
+                window_title="QQ",
+                window_mode="main",
+                target_chat="示例群",
+            )
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.yaml"
+            save_config(config, path)
+            loaded = load_config(path)
+        self.assertEqual(loaded.session.target_chat, "示例群")
+        self.assertEqual(loaded.session.window_mode, "main")
+        self.assertEqual(loaded.policy.allowed_types, [CardType.NORMAL])
 
     def test_low_poll_interval_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):

@@ -6,15 +6,22 @@ import json
 import sys
 from datetime import datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, Callable
 
 
 class JsonlLogger:
-    def __init__(self, data_dir: Path, run_id: str, session_id: str) -> None:
+    def __init__(
+        self,
+        data_dir: Path,
+        run_id: str,
+        session_id: str,
+        sink: Callable[[dict[str, Any]], None] | None = None,
+    ) -> None:
         self.data_dir = data_dir
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.run_id = run_id
         self.session_id = session_id
+        self.sink = sink
         self.failed = False
         stamp = datetime.now().strftime("%Y%m%d")
         self.path = self.data_dir / f"events-{stamp}.jsonl"
@@ -34,3 +41,8 @@ class JsonlLogger:
         except OSError as exc:
             self.failed = True
             print(f"[日志失败] {event}: {exc}", file=sys.stderr)
+        if self.sink is not None:
+            try:
+                self.sink(record)
+            except Exception:
+                pass

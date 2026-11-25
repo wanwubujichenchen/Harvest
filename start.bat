@@ -23,22 +23,27 @@ cls
 echo ==============================
 echo   Money_cliker 红包助手
 echo ==============================
-echo   1. 健康检查（不产生输入）
-echo   2. 观察模式
-echo   3. 自动模式
+echo   1. 图形界面（推荐）
+echo   2. 健康检查（不产生输入）
+echo   3. 观察模式
+echo   4. 自动模式
 echo   0. 退出
 echo.
-set /p choice=请选择 [0-3]:
+set /p choice=请选择 [0-4]:
 if "%choice%"=="1" (
+  ".venv\Scripts\python.exe" -m qqred.gui.app
+  goto menu
+)
+if "%choice%"=="2" (
   ".venv\Scripts\python.exe" -m qqred.main --check
   pause
   goto menu
 )
-if "%choice%"=="2" (
+if "%choice%"=="3" (
   ".venv\Scripts\python.exe" -m qqred.main --mode observe
   goto menu
 )
-if "%choice%"=="3" (
+if "%choice%"=="4" (
   ".venv\Scripts\python.exe" -m qqred.main --mode automatic
   goto menu
 )

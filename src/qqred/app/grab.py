@@ -1,10 +1,12 @@
-"""M2 人工确认领取流程。"""
+"""单次领取流程：聚焦、Invoke、回读结果、关闭弹窗与审计。"""
 
 from __future__ import annotations
 
 import hashlib
 import sqlite3
 import time
+from decimal import Decimal
+from typing import Callable
 
 from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.jsonl_log import JsonlLogger
@@ -29,19 +31,21 @@ class GrabRunner:
         action: UiaAction,
         store: AttemptStore,
         logger: JsonlLogger,
+        reporter: Callable[[str], None] | None = None,
     ) -> None:
         self.config = config
         self.perception = perception
         self.action = action
         self.store = store
         self.logger = logger
+        self._report = reporter or print
 
     def _finish(
         self,
         candidate: Candidate,
         status: GrabStatus,
         *,
-        amount=None,
+        amount: Decimal | None = None,
         error: str | None = None,
     ) -> bool:
         try:
@@ -54,7 +58,7 @@ class GrabRunner:
                 stage="finish",
                 message=str(exc),
             )
-            print(f"[审计失败] 尝试记录写入失败: {exc}")
+            self._report(f"[审计失败] 尝试记录写入失败: {exc}")
             return False
 
     def grab(
@@ -78,7 +82,7 @@ class GrabRunner:
                 stage="start",
                 message=str(exc),
             )
-            print(f"[暂停] 尝试记录不可写，未发出任何输入: {exc}")
+            self._report(f"[暂停] 尝试记录不可写，未发出任何输入: {exc}")
             return False
         self.logger.log(
             "grab_started",
@@ -87,7 +91,7 @@ class GrabRunner:
             card_type=candidate.card_type.value,
             state=candidate.state.value,
         )
-        print(
+        self._report(
             f"[领取] {candidate.card_type.value} | {candidate.title or '<无标题>'} | "
             f"sender={candidate.sender!r} rect={candidate.bbox}"
         )
@@ -97,7 +101,7 @@ class GrabRunner:
         except PerceptionError as exc:
             self._finish(candidate, GrabStatus.UNKNOWN, error=f"focus:{exc.reason}")
             self.logger.log("grab_failed", reason=f"focus:{exc.reason}", message=str(exc))
-            print(f"[领取失败] 聚焦失败: {exc.reason}")
+            self._report(f"[领取失败] 聚焦失败: {exc.reason}")
             return False
 
         try:
@@ -114,7 +118,7 @@ class GrabRunner:
                 GrabStatus.UNKNOWN,
                 error="audit_failed_before_input",
             )
-            print(f"[暂停] 无法登记输入状态，未发出任何输入: {exc}")
+            self._report(f"[暂停] 无法登记输入状态，未发出任何输入: {exc}")
             return False
         if self.config.session.window_mode == "main":
             # 主窗口后台扫描时不占前台；Invoke 前先快速聚焦，避免 UIA 调用等待激活。
@@ -122,7 +126,7 @@ class GrabRunner:
             if focused is None:
                 self._finish(candidate, GrabStatus.UNKNOWN, error="focus:main_window")
                 self.logger.log("grab_failed", reason="focus:main_window")
-                print("[领取失败] 主窗口聚焦失败")
+                self._report("[领取失败] 主窗口聚焦失败")
                 return False
             window = focused
 
@@ -131,7 +135,7 @@ class GrabRunner:
         except ActionError as exc:
             self._finish(candidate, GrabStatus.UNKNOWN, error=exc.reason)
             self.logger.log("grab_failed", reason=exc.reason, message=str(exc))
-            print(f"[领取失败] {exc.reason}: {exc}")
+            self._report(f"[领取失败] {exc.reason}: {exc}")
             return False
 
         self.logger.log("grab_invoked", message_key=candidate.message_key)
@@ -147,7 +151,7 @@ class GrabRunner:
             )
             self._finish(candidate, GrabStatus.UNKNOWN, error=reason)
             self.logger.log("grab_failed", reason=reason)
-            print(f"[领取失败] {reason}")
+            self._report(f"[领取失败] {reason}")
             return False
 
         result = self.action.read_result(
@@ -174,7 +178,7 @@ class GrabRunner:
             latency_ms=latency_ms,
             **text_fields,
         )
-        print(
+        self._report(
             f"[结果] {result.status.value} | amount={result.amount} | "
             f"text={result.raw_text!r} | {latency_ms}ms"
         )
@@ -192,7 +196,7 @@ class GrabRunner:
                 message_key=candidate.message_key,
                 status=result.status.value,
             )
-            print("[领取失败] 结果弹窗关闭失败，暂停。")
+            self._report("[领取失败] 结果弹窗关闭失败，暂停。")
             return False
 
         safe_status = (
@@ -209,7 +213,7 @@ class GrabRunner:
                 latency_ms=latency_ms,
                 audit_failed=True,
             )
-            print("[暂停] 结果已读出但尝试记录写入失败，请人工核对。")
+            self._report("[暂停] 结果已读出但尝试记录写入失败，请人工核对。")
             return False
         self.logger.log(
             "grab_finished",
@@ -218,5 +222,5 @@ class GrabRunner:
             amount=str(result.amount) if result.amount is not None else None,
             latency_ms=latency_ms,
         )
-        print(f"[完成] status={safe_status.value} latency={latency_ms}ms")
+        self._report(f"[完成] status={safe_status.value} latency={latency_ms}ms")
         return safe_status != GrabStatus.UNKNOWN
