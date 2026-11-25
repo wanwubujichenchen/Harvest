@@ -131,7 +131,7 @@ class ObserveRunner:
     def _auto_reason(self, candidate: Candidate) -> str | None:
         if not self.config.policy.allow_automatic:
             return "automatic_disabled"
-        if candidate.card_type != CardType.NORMAL:
+        if candidate.card_type not in self.config.policy.allowed_types:
             return "type"
         if candidate.state != CardState.UNOPENED:
             return "state"

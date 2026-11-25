@@ -35,7 +35,7 @@ pip install -e .
 | `session.window_mode` | `main`（主窗口内嵌聊天，默认）或 `independent`（独立群窗口） |
 | `session.target_chat` | 目标群名，主窗口模式必填；启动时自动切到该会话 |
 | `session.self_name` | 当前账号昵称；`skip_self: true` 时跳过自己发的红包 |
-| `policy.allowed_types` | 首版只允许 `normal` |
+| `policy.allowed_types` | 支持 `normal`、`lucky`；默认两者，语音/专属/口令始终过滤 |
 | `policy.cooldown_seconds` | 两次领取之间的最小间隔，默认 3 秒 |
 | `policy.max_actions_per_hour` / `max_actions_per_day` | 频率上限，`0` 表示不限制 |
 | `policy.quiet_hours` | 静默时段，格式 `HH:MM-HH:MM` |
@@ -84,13 +84,13 @@ qqred --mode automatic
 
 - `automatic` 在列表离开底部时不会自行动作，等新消息把列表推回底部；群安静时可能漏掉最后的红包。
 - 消息行依赖窗口聚焦，当前版本不支持后台静默观察。
-- 只支持普通红包；拼手气计划 v1.2；语音、专属、口令一律过滤，不主动抢。
+- 支持普通红包与拼手气红包；语音、专属、口令一律过滤，不主动抢。
 - 未覆盖已过期样本。
 
 ## 路线图
 
 - **v1.1**：主窗口模式、向下回到底部、自动抢前台/归还、setup 脚本、已过期样本。
-- **v1.2**：拼手气红包取证与支持（动作同普通红包，金额随机）；语音、专属、口令继续过滤，不主动抢。
+- **v1.2**：拼手气红包已支持（动作同普通红包，金额随机）；语音、专属、口令继续过滤。
 - **v2.0**：GUI（托盘 + 主窗口、模式切换、候选确认、冷却/上限配置、运行状态与日志查看）；便携 exe（免安装 Python）。
 
 ## 测试

@@ -22,7 +22,6 @@ from qqred.domain.models import (
     ActionError,
     Candidate,
     CardState,
-    CardType,
     GrabResult,
     GrabStatus,
 )
@@ -189,8 +188,11 @@ class UiaAction:
         if card is None:
             raise ActionError("card_missing", "消息行中没有红包卡片")
         info = parse_card_name(card.Name or "")
-        if info.card_type != CardType.NORMAL:
-            raise ActionError("candidate_type_changed", f"卡片类型变为 {info.card_type.value}")
+        if info.card_type != candidate.card_type:
+            raise ActionError(
+                "candidate_type_changed",
+                f"卡片类型变为 {info.card_type.value}，期望 {candidate.card_type.value}",
+            )
         if info.state != CardState.UNOPENED:
             raise ActionError("candidate_stale", f"卡片状态变为 {info.state.value}")
         area, _ = self._message_list(window)

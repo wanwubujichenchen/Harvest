@@ -193,7 +193,7 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.session.window_title, "QQ")
         self.assertEqual(config.session.window_mode, "main")
         self.assertEqual(config.session.target_chat, "示例群")
-        self.assertEqual(config.policy.allowed_types, [CardType.NORMAL])
+        self.assertEqual(config.policy.allowed_types, [CardType.NORMAL, CardType.LUCKY])
 
     def test_main_mode_requires_target_chat(self) -> None:
         with self.assertRaises(ValidationError):
@@ -203,8 +203,8 @@ class ConfigTest(unittest.TestCase):
         session = SessionConfig(id="x", window_title="测试群")
         self.assertEqual(session.window_mode, "independent")
 
-    def test_lucky_is_rejected_in_first_release(self) -> None:
-        for type_name in ("lucky", "exclusive", "voice", "password"):
+    def test_only_normal_and_lucky_are_allowed(self) -> None:
+        for type_name in ("exclusive", "voice", "password"):
             with self.assertRaises(ValidationError):
                 Config.model_validate(
                     {
@@ -212,6 +212,15 @@ class ConfigTest(unittest.TestCase):
                         "policy": {"allowed_types": [type_name]},
                     }
                 )
+        config = Config.model_validate(
+            {
+                "session": {"window_title": "x"},
+                "policy": {"allowed_types": ["normal", "lucky"]},
+            }
+        )
+        self.assertEqual(
+            config.policy.allowed_types, [CardType.NORMAL, CardType.LUCKY]
+        )
 
     def test_low_poll_interval_is_rejected(self) -> None:
         with self.assertRaises(ValidationError):

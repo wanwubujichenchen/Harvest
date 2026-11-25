@@ -62,11 +62,15 @@ class PolicyConfig(BaseModel):
 
     @field_validator("allowed_types")
     @classmethod
-    def _first_release_types(cls, value: list[CardType]) -> list[CardType]:
-        unsupported = [item for item in value if item != CardType.NORMAL]
+    def _supported_types(cls, value: list[CardType]) -> list[CardType]:
+        unsupported = [
+            item
+            for item in value
+            if item not in (CardType.NORMAL, CardType.LUCKY)
+        ]
         if unsupported:
             names = ", ".join(item.value for item in unsupported)
-            raise ValueError(f"首版只支持普通红包，不支持: {names}")
+            raise ValueError(f"只支持普通/拼手气红包，不支持: {names}")
         if not value:
             raise ValueError("allowed_types 不能为空")
         return value

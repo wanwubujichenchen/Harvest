@@ -21,7 +21,7 @@ session:
   account_scope: primary
   self_name: "示例用户"   # 当前账号昵称；确认后用于 skip_self
 policy:
-  allowed_types: [normal]   # 首版只做普通红包
+  allowed_types: [normal, lucky]   # 普通 + 拼手气；语音/专属/口令一律过滤
   skip_self: false          # M1 用自己发的测试红包观察，生产改 true
   cooldown_seconds: 3
   max_actions_per_hour: 0   # 0 表示不限制；冷却和静默时段仍然生效
