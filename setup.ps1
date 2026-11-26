@@ -14,7 +14,7 @@ $indexes = @{
 }
 $indexUrl = $indexes[$Mirror]
 
-Write-Host "== Money_cliker 环境安装 =="
+Write-Host "== HongBao Hunter 环境安装 =="
 Write-Host "镜像源: $Mirror ($indexUrl)"
 
 $pyExe = $null

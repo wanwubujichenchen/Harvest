@@ -192,8 +192,8 @@ class ConfigTest(unittest.TestCase):
         config = load_config(Path(__file__).parents[1] / "config.yaml")
         self.assertEqual(config.app.mode, "observe")
         self.assertEqual(config.session.window_title, "QQ")
-        self.assertEqual(config.session.window_mode, "main")
-        self.assertEqual(config.session.target_chat, "示例群")
+        self.assertEqual(config.session.window_mode, "independent_windows")
+        self.assertIsNone(config.session.target_chat)
         self.assertEqual(config.policy.allowed_types, [CardType.NORMAL, CardType.LUCKY])
 
     def test_main_mode_requires_target_chat(self) -> None:
@@ -203,6 +203,9 @@ class ConfigTest(unittest.TestCase):
     def test_independent_mode_without_target_chat(self) -> None:
         session = SessionConfig(id="x", window_title="测试群")
         self.assertEqual(session.window_mode, "independent")
+        auto = SessionConfig(id="x", window_mode="independent_windows")
+        self.assertEqual(auto.window_mode, "independent_windows")
+        self.assertIsNone(auto.target_chat)
 
     def test_only_normal_and_lucky_are_allowed(self) -> None:
         for type_name in ("exclusive", "voice", "password"):
@@ -253,6 +256,40 @@ class ConfigTest(unittest.TestCase):
             Config.model_validate(
                 {"schema_version": 2, "session": {"window_title": "x"}}
             )
+
+
+class GroupWindowHelperTest(unittest.TestCase):
+    def test_truncated_title_matches_header(self) -> None:
+        from qqred.adapters.uia_windows import title_matches_header
+
+        self.assertTrue(
+            title_matches_header("示例群二…", "示例群二")
+        )
+        self.assertTrue(title_matches_header("示例群", "示例群"))
+        self.assertTrue(title_matches_header("示例群(3)", "示例群"))
+        self.assertFalse(title_matches_header("QQ", "123456789示例名称"))
+
+    def test_duplicate_group_names_get_hwnd_suffix(self) -> None:
+        from qqred.adapters.uia_windows import GroupWindow, _finalize
+
+        def group(hwnd: int) -> GroupWindow:
+            return GroupWindow(
+                pid=1,
+                hwnd=hwnd,
+                title="测试群",
+                class_name="Chrome_WidgetWin_1",
+                rect=(0, 0, 100, 100),
+                control=None,
+                group_name="测试群",
+            )
+
+        unique = _finalize([group(0x11)])
+        self.assertEqual(unique[0].display_name, "测试群")
+        self.assertEqual(unique[0].group_key, "测试群")
+
+        duplicated = _finalize([group(0x11), group(0x22)])
+        self.assertTrue(all("0x" in item.display_name for item in duplicated))
+        self.assertEqual(len({item.group_key for item in duplicated}), 2)
 
 
 if __name__ == "__main__":

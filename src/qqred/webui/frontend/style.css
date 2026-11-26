@@ -197,6 +197,28 @@ legend { padding: 0 6px; color: #374151; font-weight: 600; font-size: 13px; }
 .field-label { color: #374151; font-size: 13px; }
 .input-row { display: flex; gap: 8px; }
 .input-row input { flex: 1; min-width: 0; }
+.row-between { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.group-list {
+  list-style: none;
+  margin: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: #fafbfc;
+  max-height: 120px;
+  overflow: auto;
+}
+.group-list li {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 4px 2px;
+  font-size: 13px;
+}
+.group-list li + li { border-top: 1px dashed var(--border); }
+.group-list li strong { font-weight: 600; }
+.group-list .group-empty { color: var(--muted); font-size: 12px; }
 .check-row { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
 .check-row.column { align-items: flex-start; flex-direction: column; gap: 6px; }
 .check { display: inline-flex; align-items: center; gap: 7px; color: #374151; font-size: 13px; cursor: pointer; }

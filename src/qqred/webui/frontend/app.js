@@ -13,6 +13,8 @@
     pollTimer: null,
     lastErrorToast: false,
     confirmResolver: null,
+    detectingGroups: false,
+    groupsSignature: "",
   };
 
   let toastTimer = null;
@@ -62,7 +64,9 @@
       $("previewBadge").classList.remove("hidden");
       appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
     }
-    refreshEnvironment();
+    refreshEnvironment().then((env) => {
+      if (env && env.qq_running) refreshGroups();
+    });
     if (!boot.config.app.onboarded) {
       window.setTimeout(() => maybeOnboard(), 400);
     }
@@ -73,9 +77,6 @@
     if ([...$("modeSelect").options].some((option) => option.value === mode)) {
       $("modeSelect").value = mode;
     }
-    $("windowMode").value = config.session.window_mode || "main";
-    $("windowTitle").value = config.session.window_title || "";
-    $("targetChat").value = config.session.target_chat || "";
     $("selfName").value = config.session.self_name || "";
     const types = config.policy.allowed_types || [];
     $("typeNormal").checked = types.includes("normal");
@@ -91,7 +92,7 @@
     $("restoreForeground").checked = Boolean(config.action.restore_foreground);
     $("dataDirText").textContent = config.app.data_dir || "./data";
     $("qqPath").value = config.platform.qq_path || "";
-    $("modeSelect").title = "只观察不会自动切换群；自动领取和人工确认会切换到目标群。";
+    $("modeSelect").title = "只观察不会领取；系统会自动识别所有独立群窗口。";
   }
 
   function collectConfig() {
@@ -103,9 +104,10 @@
     config.action = config.action || {};
 
     config.app.mode = $("modeSelect").value;
-    config.session.window_mode = $("windowMode").value;
-    config.session.window_title = $("windowTitle").value.trim() || "QQ";
-    config.session.target_chat = $("targetChat").value.trim() || null;
+    // 目标群由用户拖出的独立窗口决定，不再保存群号/群名列表。
+    config.session.window_mode = "independent_windows";
+    config.session.window_title = config.session.window_title || "QQ";
+    config.session.target_chat = null;
     config.session.self_name = $("selfName").value.trim() || null;
     config.platform = config.platform || {};
     config.platform.qq_path = $("qqPath").value.trim();
@@ -143,9 +145,10 @@
         ? "已停止（有错误）"
         : "未运行";
     $("errorText").textContent = snapshot.last_error || "";
-    $("targetText").textContent = snapshot.target || "-";
+    $("targetText").textContent = snapshot.target || "自动检测";
     $("scanText").textContent = snapshot.scan || "-";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
+    renderGroups(snapshot.groups);
 
     $("startBtn").disabled = running;
     $("stopBtn").disabled = !running;
@@ -167,6 +170,33 @@
 
   function modeName(mode) {
     return { automatic: "自动领取", observe: "只观察", assist: "人工确认" }[mode] || mode || "-";
+  }
+
+  function renderGroups(groups) {
+    const list = $("groupWindowList");
+    if (!list) return;
+    const items = Array.isArray(groups) ? groups : [];
+    const signature = JSON.stringify(items);
+    if (signature === state.groupsSignature) return;
+    state.groupsSignature = signature;
+    list.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.className = "group-empty";
+      empty.textContent = "未检测到群窗口。请在 QQ 中把目标群拖出为独立聊天窗口。";
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("li");
+      const name = document.createElement("strong");
+      name.textContent = item.label || item.name || "未命名群";
+      const meta = document.createElement("span");
+      meta.className = "hint";
+      meta.textContent = `${item.hwnd || ""}${item.minimized ? " · 已最小化" : ""}`;
+      row.append(name, meta);
+      list.appendChild(row);
+    }
   }
 
   function startPolling() {
@@ -211,8 +241,11 @@
         candidate: record.candidate,
       });
       if (payload) showApproval(payload);
+    } else if (event === "group_windows") {
+      renderGroups(record.groups || []);
     } else if (event === "grab_finished" && record.status === "success") {
-      toast(`领取成功：${record.amount ?? "-"} 元`);
+      const group = record.group_name ? `${record.group_name} · ` : "";
+      toast(`领取成功：${group}${record.amount ?? "-"} 元`);
     } else if (event === "run_failed") {
       toast(`启动/运行失败：${record.reason || record.message || "未知"}`, true);
     } else if (event === "runner_exit" && Number(record.code) !== 0) {
@@ -235,6 +268,7 @@
 
   function showApproval(payload) {
     const candidate = payload.candidate || {};
+    $("approvalGroup").textContent = candidate.group_name || "-";
     $("approvalType").textContent = candidate.card_type || "-";
     $("approvalTitleText").textContent = candidate.title || "无标题";
     $("approvalSender").textContent = candidate.sender || "未知";
@@ -347,32 +381,7 @@
       }
     });
 
-    $("refreshChatsBtn").addEventListener("click", async () => {
-      const button = $("refreshChatsBtn");
-      button.disabled = true;
-      $("chatHint").textContent = "正在读取 QQ 会话列表…";
-      try {
-        const result = await api().list_chats($("windowTitle").value);
-        if (!result || !result.ok) {
-          toast((result && result.error) || "读取失败", true);
-          $("chatHint").textContent = "读取失败";
-          return;
-        }
-        const datalist = $("chatList");
-        datalist.innerHTML = "";
-        for (const name of result.names || []) {
-          const option = document.createElement("option");
-          option.value = name;
-          datalist.appendChild(option);
-        }
-        $("chatHint").textContent = `已读取 ${result.names.length} 个会话，可从输入框下拉选择。`;
-      } catch (error) {
-        toast(`读取失败：${error}`, true);
-        $("chatHint").textContent = "读取失败";
-      } finally {
-        button.disabled = false;
-      }
-    });
+    $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
     $("clearLogBtn").addEventListener("click", () => {
       $("log").innerHTML = "";
@@ -420,6 +429,31 @@
     $("qqEnvHint").textContent = parts.join(" · ");
   }
 
+  async function refreshGroups() {
+    if (state.detectingGroups) return;
+    const button = $("refreshGroupsBtn");
+    state.detectingGroups = true;
+    button.disabled = true;
+    $("groupHint").textContent = "正在检测 QQ 群窗口（首次可能需要几秒）…";
+    try {
+      const result = await api().detect_windows();
+      if (!result || !result.ok) {
+        $("groupHint").textContent = (result && result.error) || "检测失败";
+        return;
+      }
+      const groups = result.groups || [];
+      renderGroups(groups);
+      $("groupHint").textContent = groups.length
+        ? `已检测到 ${groups.length} 个群窗口；系统会逐群扫描，关闭窗口后自动移除。`
+        : "未检测到群窗口。请在 QQ 中把目标群拖出为独立聊天窗口。";
+    } catch (error) {
+      $("groupHint").textContent = `检测失败：${error}`;
+    } finally {
+      state.detectingGroups = false;
+      button.disabled = false;
+    }
+  }
+
   async function maybeOnboard() {
     if (!state.baseConfig) return false;
     if (state.baseConfig.app.onboarded) return true;
@@ -431,6 +465,7 @@
       `• 辅助功能参数：${env && env.qq_accessibility ? "已启用" : "未启用"}`,
       "• WebView2：已就绪",
       `• 数据目录：${state.baseConfig.app.data_dir || "./data"}`,
+      "• 目标群：在 QQ 中把群拖出为独立聊天窗口即可，系统自动识别。",
       "",
       "系统组件（.NET / WebView2）安装在系统默认位置，不会询问自定义盘符。",
       "关闭此弹窗将不会启动程序。",
@@ -491,9 +526,16 @@
         await delay(5000);
         return attemptStart(config, attempt + 1);
       }
-      if (result && result.code === "qq_not_found") {
+      if (
+        result
+        && ["qq_not_found", "group_windows_not_found", "group_windows_error"].includes(result.code)
+      ) {
         setTab("config");
-        $("qqPath").focus();
+        if (result.code === "qq_not_found") {
+          $("qqPath").focus();
+        } else {
+          refreshGroups();
+        }
       }
       toast((result && result.error) || "启动失败", true);
       return false;
@@ -559,6 +601,7 @@
       lines: [],
       events: [],
       pending: null,
+      groups: [],
     };
 
     function pushLine(text) {
@@ -570,12 +613,15 @@
       return {
         running: runtime.running,
         mode: config.app.mode,
-        target: config.session.target_chat || config.session.window_title || "",
+        target: runtime.groups.length
+          ? runtime.groups.map((item) => item.label).join("、")
+          : "自动检测",
         scan: runtime.running ? "预览模式：无真实扫描" : "",
         success_count: 0,
         amount: "0.00",
         last_error: null,
         pending_approval: runtime.pending,
+        groups: runtime.groups,
       };
     }
 
@@ -624,8 +670,12 @@
       async restart_qq() {
         return { ok: true };
       },
-      async list_chats() {
-        return { ok: true, names: ["示例群", "测试群", "26HDU计算机硕士年级群"] };
+      async detect_windows() {
+        runtime.groups = [
+          { name: "示例群", label: "示例群", hwnd: "0x90bb6", minimized: true },
+          { name: "示例群二", label: "示例群二", hwnd: "0xf0c16", minimized: true },
+        ];
+        return { ok: true, groups: runtime.groups };
       },
       async start_run(payload) {
         Object.assign(config, payload);
@@ -669,8 +719,8 @@
       session: {
         id: "test-group",
         window_title: "QQ",
-        window_mode: "main",
-        target_chat: "示例群",
+        window_mode: "independent_windows",
+        target_chat: null,
         account_scope: "primary",
         self_name: "示例用户",
       },

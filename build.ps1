@@ -20,7 +20,7 @@ if (-not (Test-Path $venvPython)) {
     exit 1
 }
 
-Write-Host "== 构建 MoneyCliker 便携 exe =="
+Write-Host "== 构建 HongBao Hunter 便携 exe =="
 Write-Host "镜像源: $Mirror"
 & $venvPython -m pip install -e ".[webui,build]" --index-url $indexUrl --disable-pip-version-check
 

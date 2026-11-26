@@ -38,13 +38,13 @@ def message_box(title: str, text: str, *, error: bool = False) -> None:
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Money_cliker 图形界面（WebUI）")
+    parser = argparse.ArgumentParser(description="HongBao Hunter 图形界面（WebUI）")
     parser.add_argument(
         "--config", default=None, help="配置文件路径，默认取程序目录下 config.yaml"
     )
     parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
     parser.add_argument(
-        "--version", action="version", version=f"Money_cliker {__version__}"
+        "--version", action="version", version=f"HongBao Hunter {__version__}"
     )
     return parser.parse_args()
 

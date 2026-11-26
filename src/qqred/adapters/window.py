@@ -169,6 +169,28 @@ def show_window(hwnd: int) -> None:
         pass
 
 
+def minimize_window(hwnd: int) -> None:
+    """把窗口恢复为最小化；用于后台领取后还原用户原有的窗口状态。"""
+    try:
+        ctypes.windll.user32.ShowWindow(hwnd, 6)  # SW_MINIMIZE
+    except Exception:
+        pass
+
+
+def is_minimized(hwnd: int) -> bool:
+    try:
+        return bool(ctypes.windll.user32.IsIconic(hwnd))
+    except Exception:
+        return False
+
+
+def is_window_visible(hwnd: int) -> bool:
+    try:
+        return bool(ctypes.windll.user32.IsWindowVisible(hwnd))
+    except Exception:
+        return False
+
+
 def nudge_mouse() -> None:
     """归还前台专用：产生一次 1px 鼠标移动并还原，用于获取前台权限。"""
     try:

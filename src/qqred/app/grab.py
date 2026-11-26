@@ -84,16 +84,22 @@ class GrabRunner:
             )
             self._report(f"[暂停] 尝试记录不可写，未发出任何输入: {exc}")
             return False
+        group_fields = (
+            {"group_name": candidate.group_name} if candidate.group_name else {}
+        )
         self.logger.log(
             "grab_started",
             message_key=candidate.message_key,
             message_row_id=candidate.message_row_id,
             card_type=candidate.card_type.value,
             state=candidate.state.value,
+            **group_fields,
         )
+        group_prefix = f"[{candidate.group_name}] " if candidate.group_name else ""
         self._report(
-            f"[领取] {candidate.card_type.value} | {candidate.title or '<无标题>'} | "
-            f"sender={candidate.sender!r} rect={candidate.bbox}"
+            f"{group_prefix}[领取] {candidate.card_type.value} | "
+            f"{candidate.title or '<无标题>'} | sender={candidate.sender!r} "
+            f"rect={candidate.bbox}"
         )
 
         try:
@@ -176,10 +182,11 @@ class GrabRunner:
             status=result.status.value,
             amount=str(result.amount) if result.amount is not None else None,
             latency_ms=latency_ms,
+            **group_fields,
             **text_fields,
         )
         self._report(
-            f"[结果] {result.status.value} | amount={result.amount} | "
+            f"{group_prefix}[结果] {result.status.value} | amount={result.amount} | "
             f"text={result.raw_text!r} | {latency_ms}ms"
         )
 
@@ -221,6 +228,9 @@ class GrabRunner:
             status=safe_status.value,
             amount=str(result.amount) if result.amount is not None else None,
             latency_ms=latency_ms,
+            **group_fields,
         )
-        self._report(f"[完成] status={safe_status.value} latency={latency_ms}ms")
+        self._report(
+            f"{group_prefix}[完成] status={safe_status.value} latency={latency_ms}ms"
+        )
         return safe_status != GrabStatus.UNKNOWN

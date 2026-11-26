@@ -38,8 +38,10 @@ class PlatformConfig(BaseModel):
 
 class SessionConfig(BaseModel):
     id: str = "test-group"
-    window_title: str
-    window_mode: Literal["independent", "main"] = "independent"
+    window_title: str = "QQ"
+    # independent_windows：自动识别用户拖出的群独立窗口，无需配置群号/群名；
+    # independent/main：保留给旧配置与 CLI 的单窗口用法。
+    window_mode: Literal["independent", "independent_windows", "main"] = "independent"
     target_chat: str | None = None
     account_scope: str = "primary"
     self_name: str | None = None

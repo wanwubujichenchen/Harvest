@@ -58,6 +58,7 @@ class Candidate:
     last_seen: datetime
     adapter: str
     adapter_version: str
+    group_name: str | None = None
 
 
 @dataclass(frozen=True)

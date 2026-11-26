@@ -30,8 +30,8 @@
         <span id="errorText" class="error-text"></span>
       </article>
       <article class="card">
-        <span class="label">目标群</span>
-        <strong id="targetText">-</strong>
+        <span class="label">群窗口</span>
+        <strong id="targetText">自动检测</strong>
       </article>
       <article class="card">
         <span class="label">最近扫描</span>
@@ -77,15 +77,6 @@
         <fieldset class="card">
           <legend>会话</legend>
           <div class="form-grid">
-            <label>窗口模式
-              <select id="windowMode">
-                <option value="main">主窗口（推荐）</option>
-                <option value="independent">独立群窗口</option>
-              </select>
-            </label>
-            <label>窗口标题
-              <input id="windowTitle" type="text" placeholder="主窗口填 QQ；独立窗口填群窗口标题">
-            </label>
             <div class="form-row span2">
               <label for="qqPath">QQ 程序路径</label>
               <div class="input-row">
@@ -95,13 +86,16 @@
               <small id="qqEnvHint" class="hint">启动前会检查 QQ 是否带辅助功能参数运行。</small>
             </div>
             <div class="form-row span2">
-              <label for="targetChat">目标群</label>
-              <div class="input-row">
-                <input id="targetChat" list="chatList" type="text" placeholder="选择或输入群名">
-                <button id="refreshChatsBtn" class="btn ghost" type="button">读取群列表</button>
+              <div class="row-between">
+                <span class="field-label">检测到的群窗口</span>
+                <button id="refreshGroupsBtn" class="btn ghost small" type="button">重新检测</button>
               </div>
-              <datalist id="chatList"></datalist>
-              <small id="chatHint" class="hint">主窗口模式必填；启动时自动切换到该群。</small>
+              <ul id="groupWindowList" class="group-list">
+                <li class="group-empty">尚未检测。请在 QQ 中把目标群拖出为独立聊天窗口。</li>
+              </ul>
+              <small id="groupHint" class="hint">
+                系统会自动识别这些独立窗口并逐群扫描；关闭窗口会自动移除，无需填写群号或群名。
+              </small>
             </div>
             <label>我的昵称
               <input id="selfName" type="text" placeholder="当前 QQ 昵称，用于跳过自己发的红包">
@@ -161,6 +155,7 @@
     <div class="modal-card">
       <h2 id="approvalTitle">发现红包</h2>
       <dl class="approval-meta">
+        <dt>群聊</dt><dd id="approvalGroup">-</dd>
         <dt>类型</dt><dd id="approvalType">-</dd>
         <dt>标题</dt><dd id="approvalTitleText">-</dd>
         <dt>发送者</dt><dd id="approvalSender">-</dd>

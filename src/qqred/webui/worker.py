@@ -69,7 +69,7 @@ class RunnerThread(threading.Thread):
         try:
             acquire(f"MoneyCliker-{self.config.session.id}")
         except AlreadyRunning:
-            self._on_line("已有同会话实例在运行；请先停止另一个 Money_cliker 进程。")
+            self._on_line("已有同会话实例在运行；请先停止另一个 HongBao Hunter 进程。")
             return 2
         except OSError as exc:
             self._on_line(f"单实例检查失败: {exc}")

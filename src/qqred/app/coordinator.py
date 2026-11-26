@@ -14,11 +14,14 @@ from typing import Callable
 from qqred.adapters.jsonl_log import JsonlLogger
 from qqred.adapters.uia_action import UiaAction
 from qqred.adapters.uia_perception import UiaPerception
+from qqred.adapters.uia_windows import GroupWindow, GroupWindowDetector
 from qqred.adapters.window import (
     WindowInfo,
     foreground_hwnd,
     is_foreground,
+    is_minimized,
     last_input_age_ms,
+    minimize_window,
     nudge_mouse,
     process_path,
     set_foreground,
@@ -105,6 +108,16 @@ class ObserveRunner:
         self.run_id = run_id
         self.registry = CandidateRegistry(config.policy.candidate_ttl_seconds)
         self.window: WindowInfo | None = None
+        self.windows: list[GroupWindow] = []
+        self._window_detector = GroupWindowDetector(
+            config.platform.process_name, config.platform.window_class
+        )
+        self._window_signature: tuple[tuple[int, str, bool], ...] | None = None
+        self._health_checked: set[int] = set()
+        self._window_errors: dict[int, str] = {}
+        self._last_no_window_log = 0.0
+        self._last_bottom_log_by_hwnd: dict[int, float] = {}
+        self._last_summary_by_hwnd: dict[int, float] = {}
         self._filtered_logged: dict[str, tuple[str, datetime]] = {}
         self.grab_runner = grab_runner
         self.action = action
@@ -164,7 +177,12 @@ class ObserveRunner:
             return "low_confidence"
         if self.config.perception.pause_on_user_active:
             age = last_input_age_ms()
-            if age < self.config.action.respect_user_input_ms:
+            threshold = (
+                self.config.action.auto_focus_idle_ms
+                if self.config.session.window_mode == "independent_windows"
+                else self.config.action.respect_user_input_ms
+            )
+            if age < threshold:
                 return "user_active"
         if self.action_budget is None:
             return "no_budget"
@@ -181,6 +199,7 @@ class ObserveRunner:
             reason=reason,
             card_type=candidate.card_type.value,
             state=candidate.state.value,
+            group_name=candidate.group_name,
         )
 
     def _approve(self, candidate: Candidate) -> bool:
@@ -229,12 +248,14 @@ class ObserveRunner:
             reason=reason,
             card_type=candidate.card_type.value,
             state=candidate.state.value,
+            group_name=candidate.group_name,
         )
 
     def _candidate_fields(self, candidate: Candidate, record: CandidateRecord | None = None) -> dict:
         store_text = self.config.privacy.store_message_text
         first_seen = record.first_seen if record else candidate.first_seen
         return {
+            "group_name": candidate.group_name,
             "message_key": candidate.message_key,
             "message_row_id": candidate.message_row_id,
             "row_index": candidate.row_index,
@@ -259,8 +280,9 @@ class ObserveRunner:
         state = candidate.state.value
         type_name = candidate.card_type.value
         title = candidate.title or "<无标题>"
+        group_prefix = f"[{candidate.group_name}] " if candidate.group_name else ""
         self._report(
-            f"[{event}] {type_name} | {title} | {state} | "
+            f"{group_prefix}[{event}] {type_name} | {title} | {state} | "
             f"sender={candidate.sender!r} row_id={candidate.message_row_id} "
             f"rect={candidate.bbox} confidence={candidate.confidence:.2f}"
         )
@@ -282,11 +304,15 @@ class ObserveRunner:
         )
         return self.window
 
-    def _health(self, attempts: int = 3) -> bool:
-        assert self.window is not None
+    def _health(
+        self, window: WindowInfo | None = None, attempts: int = 3
+    ) -> bool:
+        target = window or self.window
+        assert target is not None
+        group_name = getattr(target, "group_name", None)
         report = None
         for attempt in range(attempts):
-            report = self.perception.health_check(self.window)
+            report = self.perception.health_check(target)
             if report.ok:
                 break
             if report.reason == "user_active" and attempt + 1 < attempts:
@@ -300,26 +326,366 @@ class ObserveRunner:
             reason=report.reason,
             rows=report.rows,
             visible_rows=report.visible_rows,
+            group_name=group_name,
         )
+        prefix = f"[{group_name}] " if group_name else ""
         if report.ok:
-            self._report(f"健康检查通过: rows={report.rows} visible={report.visible_rows}")
+            self._report(
+                f"{prefix}健康检查通过: rows={report.rows} visible={report.visible_rows}"
+            )
             return True
-        self._report(f"健康检查未通过: reason={report.reason} rows={report.rows} visible={report.visible_rows}")
+        self._report(
+            f"{prefix}健康检查未通过: reason={report.reason} rows={report.rows} "
+            f"visible={report.visible_rows}"
+        )
         return False
 
-    def _capture_foreground(self) -> None:
-        if (
-            self.config.app.mode != "automatic"
-            or not self.config.action.restore_foreground
-            or self.window is None
-        ):
+    def _refresh_windows(self) -> list[GroupWindow]:
+        """检测当前所有独立群窗口；窗口增删时同步日志与 UI。"""
+        windows = self._window_detector.detect()
+        self.windows = windows
+        signature = tuple(
+            (window.hwnd, window.group_name, window.minimized)
+            for window in windows
+        )
+        if signature != self._window_signature:
+            self._window_signature = signature
+            groups = [
+                {
+                    "name": window.group_name,
+                    "label": window.display_name,
+                    "hwnd": f"0x{window.hwnd:x}",
+                    "minimized": window.minimized,
+                }
+                for window in windows
+            ]
+            self.logger.log("group_windows", groups=groups)
+            if windows:
+                labels = "、".join(window.display_name for window in windows)
+                self._report(f"检测到 {len(windows)} 个群窗口: {labels}")
+            else:
+                self._report(
+                    "未检测到独立群窗口；请在 QQ 中把目标群拖出为独立聊天窗口。"
+                )
+        current = {window.hwnd for window in windows}
+        self._health_checked &= current
+        self._window_errors = {
+            hwnd: reason
+            for hwnd, reason in self._window_errors.items()
+            if hwnd in current
+        }
+        self._last_summary_by_hwnd = {
+            hwnd: value
+            for hwnd, value in self._last_summary_by_hwnd.items()
+            if hwnd in current
+        }
+        self._last_bottom_log_by_hwnd = {
+            hwnd: value
+            for hwnd, value in self._last_bottom_log_by_hwnd.items()
+            if hwnd in current
+        }
+        for window in windows:
+            if window.hwnd in self._health_checked:
+                continue
+            self._health_checked.add(window.hwnd)
+            self._health(window)
+        return windows
+
+    def _log_window_error(self, window: GroupWindow, exc: PerceptionError) -> None:
+        previous = self._window_errors.get(window.hwnd)
+        self._window_errors[window.hwnd] = exc.reason
+        if previous == exc.reason:
             return
-        if is_foreground(self.window.hwnd):
+        self.logger.log(
+            "scan_failed",
+            group_name=window.group_name,
+            hwnd=f"0x{window.hwnd:x}",
+            reason=exc.reason,
+            message=str(exc),
+        )
+        self._report(
+            f"[{window.display_name}] [scan_failed] {exc.reason}: {exc}"
+        )
+
+    def _after_grab(self, window: WindowInfo, was_minimized: bool) -> None:
+        """领取后归还原前台，并恢复窗口原本的最小化状态。"""
+        if self.config.action.restore_foreground:
+            self._restore_foreground(require_user_active=False)
+        if was_minimized and not is_minimized(window.hwnd):
+            minimize_window(window.hwnd)
+
+    def _process_candidates(
+        self, window: WindowInfo, result: ScanResult
+    ) -> int | None:
+        """处理一个窗口的候选；返回非 None 表示运行器应立即退出。"""
+        self.window = window
+        for candidate in result.candidates:
+            if should_skip_self(
+                candidate.sender,
+                self.config.session.self_name,
+                self.config.policy.skip_self,
+            ):
+                self._log_filtered_once(candidate, "self")
+                continue
+            if candidate.card_type not in self.config.policy.allowed_types:
+                self._log_filtered_once(candidate, "type")
+                continue
+            if candidate.state != CardState.UNOPENED:
+                self._log_filtered_once(candidate, candidate.state.value)
+                continue
+            event, record = self.registry.observe(candidate)
+            if event:
+                self._log_candidate(event, candidate, record)
+
+            if self.grab_runner is not None:
+                # 已尝试过的候选（含人工复核后的 unknown）不再入队，
+                # 也绝不能消耗自动模式的频率额度。
+                try:
+                    already_attempted = self.grab_runner.store.has_attempt(
+                        candidate.message_key
+                    )
+                except (sqlite3.Error, OSError) as exc:
+                    self.logger.log(
+                        "store_failed",
+                        stage="has_attempt",
+                        message_key=candidate.message_key,
+                        message=str(exc),
+                        group_name=candidate.group_name,
+                    )
+                    self._report(f"[暂停] 尝试记录读取失败: {exc}")
+                    return 1
+                if already_attempted:
+                    if candidate.message_key not in self._attempt_skipped:
+                        self._attempt_skipped.add(candidate.message_key)
+                        attempt = self.grab_runner.store.get(candidate.message_key)
+                        self.logger.log(
+                            "candidate_already_attempted",
+                            message_key=candidate.message_key,
+                            status=attempt.status if attempt else None,
+                            group_name=candidate.group_name,
+                        )
+                    continue
+
+            if self.config.app.mode == "automatic":
+                if self.grab_runner is None:
+                    continue
+                reason = self._auto_reason(candidate)
+                if reason:
+                    self._log_auto_blocked_once(candidate, reason)
+                    continue
+                assert self.action_budget is not None
+                self.action_budget.record(datetime.now())
+                self._capture_foreground(window)
+                was_minimized = is_minimized(window.hwnd)
+                if not self.grab_runner.grab(
+                    window, candidate, force_focus=False
+                ):
+                    self._after_grab(window, was_minimized)
+                    self.logger.log(
+                        "run_paused",
+                        reason="grab_unsafe",
+                        message_key=candidate.message_key,
+                        group_name=candidate.group_name,
+                    )
+                    self._report("已暂停：领取结果不明确，请人工核对后再启动。")
+                    return 1
+                self._after_grab(window, was_minimized)
+                continue
+
+            if self.grab_runner is not None:
+                if candidate.message_key in self._declined:
+                    continue
+                if not self._approve(candidate):
+                    self._declined.add(candidate.message_key)
+                    self.logger.log(
+                        "candidate_declined",
+                        message_key=candidate.message_key,
+                        group_name=candidate.group_name,
+                    )
+                    continue
+                self._declined.add(candidate.message_key)
+                self._capture_foreground(window)
+                was_minimized = is_minimized(window.hwnd)
+                if not self.grab_runner.grab(window, candidate):
+                    self._after_grab(window, was_minimized)
+                    self.logger.log(
+                        "run_paused",
+                        reason="grab_unsafe",
+                        message_key=candidate.message_key,
+                        group_name=candidate.group_name,
+                    )
+                    self._report("已暂停：领取结果不明确，请人工核对后再启动。")
+                    return 1
+                self._after_grab(window, was_minimized)
+        return None
+
+    def _log_scan_summary(
+        self,
+        window: WindowInfo,
+        result: ScanResult,
+        debug: bool,
+    ) -> None:
+        now = time.monotonic()
+        last = self._last_summary_by_hwnd.get(window.hwnd, 0.0)
+        if not debug and now - last < 10.0:
+            return
+        self._last_summary_by_hwnd[window.hwnd] = now
+        pruned = self.registry.prune(datetime.now())
+        self._filtered_logged = {
+            key: value
+            for key, value in self._filtered_logged.items()
+            if (datetime.now() - value[1]).total_seconds()
+            <= self.config.policy.candidate_ttl_seconds
+        }
+        self._auto_blocked = {
+            key: value
+            for key, value in self._auto_blocked.items()
+            if (datetime.now() - value[1]).total_seconds()
+            <= self.config.policy.candidate_ttl_seconds
+        }
+        group_name = getattr(window, "group_name", None)
+        self.logger.log(
+            "scan_summary",
+            group_name=group_name,
+            rows=result.rows,
+            visible_rows=result.visible_rows,
+            candidates=len(result.candidates),
+            at_bottom=result.at_bottom,
+            elapsed_ms=round(result.elapsed_ms, 2),
+            registry_size=len(self.registry.records),
+            pruned=pruned,
+        )
+        prefix = f"[{group_name}] " if group_name else ""
+        self._report(
+            f"{prefix}[扫描] rows={result.rows} visible={result.visible_rows} "
+            f"candidates={len(result.candidates)} at_bottom={result.at_bottom} "
+            f"elapsed={result.elapsed_ms:.1f}ms tracked={len(self.registry.records)}"
+        )
+
+    def _run_independent_windows(
+        self,
+        *,
+        once: bool,
+        duration_seconds: float | None,
+        debug: bool,
+    ) -> int:
+        """顺序扫描所有独立群窗口；后台领取后归还前台并恢复最小化。"""
+        self._report(
+            "目标群：自动识别；请把需要监测的群在 QQ 中拖出为独立聊天窗口。"
+        )
+        windows = self._refresh_windows()
+        if not windows:
+            self.logger.log("run_failed", reason="group_windows_not_found")
+            self._report(
+                "启动失败: 未检测到独立群窗口。请先在 QQ 中把目标群拖出为"
+                "独立聊天窗口，然后重试。"
+            )
+            return 2
+
+        started = time.monotonic()
+        detected = True
+        try:
+            while not self._stop.is_set():
+                if (
+                    duration_seconds is not None
+                    and time.monotonic() - started >= duration_seconds
+                ):
+                    break
+                if self.config.app.mode == "automatic" and self.logger.failed:
+                    self._report("[自动] 审计日志不可写，已停止自动动作。")
+                    return 1
+                if time.monotonic() < self._focus_hold_until:
+                    # 刚把前台还给用户，短时间内不再抢占。
+                    self._sleep(self.config.perception.poll_interval_ms / 1000)
+                    continue
+
+                if not detected:
+                    windows = self._refresh_windows()
+                detected = False
+                if not windows:
+                    now = time.monotonic()
+                    if now - self._last_no_window_log >= 10.0:
+                        self._last_no_window_log = now
+                        self.logger.log("group_windows_missing")
+                        self._report(
+                            "暂无群窗口；请在 QQ 中把目标群拖出为独立聊天窗口。"
+                        )
+                    if once:
+                        self.logger.log(
+                            "run_stopped", reason="group_windows_missing"
+                        )
+                        return 2
+                    self._sleep(max(0.5, self.config.perception.poll_interval_ms / 1000))
+                    continue
+
+                for window in windows:
+                    if self._stop.is_set():
+                        break
+                    self.window = window
+                    try:
+                        result = self.perception.scan(window)
+                    except PerceptionError as exc:
+                        self.perception.invalidate(window.hwnd)
+                        self._window_detector.invalidate(window.hwnd)
+                        self._health_checked.discard(window.hwnd)
+                        self._log_window_error(window, exc)
+                        continue
+                    self._window_errors.pop(window.hwnd, None)
+
+                    if (
+                        self.config.app.mode == "automatic"
+                        and result.at_bottom is not True
+                    ):
+                        now = time.monotonic()
+                        last = self._last_bottom_log_by_hwnd.get(window.hwnd, 0.0)
+                        if now - last >= 10.0:
+                            self._last_bottom_log_by_hwnd[window.hwnd] = now
+                            self.logger.log(
+                                "auto_blocked",
+                                reason="not_at_bottom",
+                                group_name=window.group_name,
+                                at_bottom=result.at_bottom,
+                            )
+                            self._report(
+                                f"[{window.display_name}] [自动] 消息列表不在底部，"
+                                "跳过本轮；请保持窗口显示最新消息。"
+                            )
+                        continue
+
+                    code = self._process_candidates(window, result)
+                    if code is not None:
+                        return code
+                    self._log_scan_summary(window, result, debug)
+
+                if once:
+                    break
+                self._sleep(self.config.perception.poll_interval_ms / 1000)
+        except KeyboardInterrupt:
+            self.logger.log("run_stopped", reason="keyboard_interrupt")
+            self._report("\n已停止。")
+            return 0
+        finally:
+            self._restore_foreground(require_user_active=False)
+            self.logger.log(
+                "run_finished",
+                reason="stopped" if self._stop.is_set() else "completed",
+            )
+        return 0
+
+    def _capture_foreground(self, window: WindowInfo | None = None) -> None:
+        target = window or self.window
+        if not self.config.action.restore_foreground or target is None:
+            return
+        if is_foreground(target.hwnd):
             return
         previous = foreground_hwnd()
-        if previous and previous != self.window.hwnd:
+        if previous and previous != target.hwnd:
             if self._restore_hwnd != previous:
-                self.logger.log("focus_captured", hwnd=previous)
+                self.logger.log(
+                    "focus_captured",
+                    hwnd=previous,
+                    group_name=getattr(target, "group_name", None),
+                )
             self._restore_hwnd = previous
             self._focus_captured_at = time.monotonic()
             self._restore_pending_logged = False
@@ -342,10 +708,17 @@ class ObserveRunner:
     def _restore_foreground(self, *, require_user_active: bool) -> None:
         if self._restore_hwnd is None or self.window is None:
             return
-        if not is_foreground(self.window.hwnd):
-            # 用户已经自己切换了前台，不再干预。
+        current = foreground_hwnd()
+        if current == self._restore_hwnd:
             self._clear_restore()
             return
+        if current != self.window.hwnd:
+            # 领取动作可能把 QQ 的其他窗口带到前台；只有前台仍是 QQ 时才归还，
+            # 避免用户已切到别的应用时被强行抢回。
+            path = (process_path(current) or "").lower() if current else ""
+            if not path.endswith("\\" + self.config.platform.process_name.lower()):
+                self._clear_restore()
+                return
         if self._restore_deadline and time.monotonic() > self._restore_deadline:
             self.logger.log("focus_restore_gave_up", hwnd=self._restore_hwnd)
             self._clear_restore()
@@ -431,6 +804,13 @@ class ObserveRunner:
         else:
             self._report("自动模式：仅允许类型且未领取的候选；受频率、冷却、静默时段和用户空闲约束。")
 
+        if self.config.session.window_mode == "independent_windows":
+            return self._run_independent_windows(
+                once=once,
+                duration_seconds=duration_seconds,
+                debug=debug,
+            )
+
         try:
             self._refresh_window()
         except PerceptionError as exc:
@@ -482,7 +862,6 @@ class ObserveRunner:
             self._report("健康检查失败，持续观察仍会重试；如长时间失败请检查窗口/辅助功能参数。")
 
         started = time.monotonic()
-        last_summary = 0.0
         error_count = 0
         deferred_count = 0
         try:
@@ -563,127 +942,11 @@ class ObserveRunner:
                     self._sleep(self.config.perception.poll_interval_ms / 1000)
                     continue
 
-                for candidate in result.candidates:
-                    if should_skip_self(
-                        candidate.sender,
-                        self.config.session.self_name,
-                        self.config.policy.skip_self,
-                    ):
-                        self._log_filtered_once(candidate, "self")
-                        continue
-                    if candidate.card_type not in self.config.policy.allowed_types:
-                        self._log_filtered_once(candidate, "type")
-                        continue
-                    if candidate.state != CardState.UNOPENED:
-                        self._log_filtered_once(candidate, candidate.state.value)
-                        continue
-                    event, record = self.registry.observe(candidate)
-                    if event:
-                        self._log_candidate(event, candidate, record)
-
-                    if self.grab_runner is not None:
-                        # 已尝试过的候选（含人工复核后的 unknown）不再入队，
-                        # 也绝不能消耗自动模式的频率额度。
-                        try:
-                            already_attempted = self.grab_runner.store.has_attempt(
-                                candidate.message_key
-                            )
-                        except (sqlite3.Error, OSError) as exc:
-                            self.logger.log(
-                                "store_failed",
-                                stage="has_attempt",
-                                message_key=candidate.message_key,
-                                message=str(exc),
-                            )
-                            self._report(f"[暂停] 尝试记录读取失败: {exc}")
-                            return 1
-                        if already_attempted:
-                            if candidate.message_key not in self._attempt_skipped:
-                                self._attempt_skipped.add(candidate.message_key)
-                                attempt = self.grab_runner.store.get(candidate.message_key)
-                                self.logger.log(
-                                    "candidate_already_attempted",
-                                    message_key=candidate.message_key,
-                                    status=attempt.status if attempt else None,
-                                )
-                            continue
-
-                    if self.config.app.mode == "automatic":
-                        if self.grab_runner is None:
-                            continue
-                        reason = self._auto_reason(candidate)
-                        if reason:
-                            self._log_auto_blocked_once(candidate, reason)
-                            continue
-                        assert self.action_budget is not None
-                        self.action_budget.record(datetime.now())
-                        if self.config.session.window_mode == "main":
-                            self._capture_foreground()
-                        if not self.grab_runner.grab(
-                            self.window, candidate, force_focus=False
-                        ):
-                            self.logger.log(
-                                "run_paused",
-                                reason="grab_unsafe",
-                                message_key=candidate.message_key,
-                            )
-                            self._report("已暂停：领取结果不明确，请人工核对后再启动。")
-                            return 1
-                        if self.config.session.window_mode == "main":
-                            self._restore_foreground(require_user_active=False)
-                        continue
-
-                    if self.grab_runner is not None:
-                        if candidate.message_key in self._declined:
-                            continue
-                        if not self._approve(candidate):
-                            self._declined.add(candidate.message_key)
-                            self.logger.log(
-                                "candidate_declined",
-                                message_key=candidate.message_key,
-                            )
-                            continue
-                        self._declined.add(candidate.message_key)
-                        if not self.grab_runner.grab(self.window, candidate):
-                            self.logger.log(
-                                "run_paused",
-                                reason="grab_unsafe",
-                                message_key=candidate.message_key,
-                            )
-                            self._report("已暂停：领取结果不明确，请人工核对后再启动。")
-                            return 1
-
-                now = time.monotonic()
-                if debug or now - last_summary >= 10.0:
-                    pruned = self.registry.prune(datetime.now())
-                    self._filtered_logged = {
-                        key: value
-                        for key, value in self._filtered_logged.items()
-                        if (datetime.now() - value[1]).total_seconds()
-                        <= self.config.policy.candidate_ttl_seconds
-                    }
-                    self._auto_blocked = {
-                        key: value
-                        for key, value in self._auto_blocked.items()
-                        if (datetime.now() - value[1]).total_seconds()
-                        <= self.config.policy.candidate_ttl_seconds
-                    }
-                    self.logger.log(
-                        "scan_summary",
-                        rows=result.rows,
-                        visible_rows=result.visible_rows,
-                        candidates=len(result.candidates),
-                        at_bottom=result.at_bottom,
-                        elapsed_ms=round(result.elapsed_ms, 2),
-                        registry_size=len(self.registry.records),
-                        pruned=pruned,
-                    )
-                    self._report(
-                        f"[扫描] rows={result.rows} visible={result.visible_rows} "
-                        f"candidates={len(result.candidates)} at_bottom={result.at_bottom} "
-                        f"elapsed={result.elapsed_ms:.1f}ms tracked={len(self.registry.records)}"
-                    )
-                    last_summary = now
+                assert self.window is not None
+                code = self._process_candidates(self.window, result)
+                if code is not None:
+                    return code
+                self._log_scan_summary(self.window, result, debug)
 
                 if once:
                     break

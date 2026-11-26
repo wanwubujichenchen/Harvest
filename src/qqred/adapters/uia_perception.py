@@ -10,8 +10,8 @@ from typing import Any
 from qqred.adapters.uia_nav import (
     SESSION_LIST_CLASS,
     chat_header,
-    session_names,
 )
+from qqred.adapters.uia_windows import GroupWindow, detect_group_windows
 from qqred.adapters.window import (
     WindowInfo,
     find_descendant,
@@ -58,16 +58,34 @@ class UiaPerception:
         self.config = config
         self.adapter_name = "windows_uia"
         self.adapter_version = _adapter_version()
-        self._cached_hwnd: int | None = None
-        self._cached_area: Any | None = None
-        self._cached_list: Any | None = None
+        # 每个窗口单独缓存消息容器；多群窗口之间互不干扰。
+        self._cache: dict[int, tuple[Any, Any | None]] = {}
 
-    def invalidate(self) -> None:
-        self._cached_hwnd = None
-        self._cached_area = None
-        self._cached_list = None
+    def invalidate(self, hwnd: int | None = None) -> None:
+        if hwnd is None:
+            self._cache.clear()
+        else:
+            self._cache.pop(hwnd, None)
+
+    def detect_group_windows(self) -> list[GroupWindow]:
+        """只读检测用户拖出的独立群窗口。"""
+        return detect_group_windows(
+            self.config.platform.process_name,
+            self.config.platform.window_class,
+        )
 
     def find_target(self) -> WindowInfo:
+        if self.config.session.window_mode == "independent_windows":
+            windows = self.detect_group_windows()
+            if not windows:
+                raise PerceptionError(
+                    "group_window_not_found",
+                    "未检测到独立群窗口，请先把目标群拖出为独立聊天窗口",
+                )
+            if len(windows) > 1:
+                names = ", ".join(repr(window.group_name) for window in windows)
+                raise PerceptionError("window_ambiguous", f"检测到多个群窗口: {names}")
+            return windows[0]
         if self.config.session.window_mode == "main":
             windows = find_top_windows(
                 process_name=self.config.platform.process_name,
@@ -109,6 +127,9 @@ class UiaPerception:
         return windows[0]
 
     def ensure_focus(self, window: WindowInfo, force: bool = False) -> WindowInfo:
+        if self.config.session.window_mode == "independent_windows":
+            # 独立群窗口在失焦/最小化时仍可读、可 Invoke；扫描和领取都不抢前台。
+            return window
         if (
             not force
             and self.config.session.window_mode == "main"
@@ -136,13 +157,10 @@ class UiaPerception:
     def active_chat(self, window: WindowInfo) -> str | None:
         return chat_header(window.control)
 
-    def list_chats(self) -> list[str]:
-        """读取主窗口会话列表中的群/联系人名称，供 GUI 选择。"""
-        return session_names(self.find_target().control)
-
     def _message_area(self, window: WindowInfo) -> Any:
-        if self._cached_hwnd == window.hwnd and self._cached_area is not None:
-            return self._cached_area
+        cached = self._cache.get(window.hwnd)
+        if cached is not None:
+            return cached[0]
         area = find_descendant(
             window.control,
             lambda node: MESSAGE_AREA_CLASS in (node.ClassName or ""),
@@ -150,14 +168,13 @@ class UiaPerception:
         )
         if area is None:
             raise PerceptionError("message_list_missing", "未找到消息列表容器")
-        self._cached_hwnd = window.hwnd
-        self._cached_area = area
-        self._cached_list = None
+        self._cache[window.hwnd] = (area, None)
         return area
 
-    def _message_list(self, area: Any) -> Any:
-        if self._cached_list is not None:
-            return self._cached_list
+    def _message_list(self, window: WindowInfo, area: Any) -> Any:
+        cached = self._cache.get(window.hwnd)
+        if cached is not None and cached[1] is not None:
+            return cached[1]
         message_list = find_descendant(
             area,
             lambda node: MESSAGE_LIST_CLASS in (node.ClassName or ""),
@@ -165,7 +182,7 @@ class UiaPerception:
         )
         if message_list is None:
             raise PerceptionError("ml_list_missing", "未找到 ml-list")
-        self._cached_list = message_list
+        self._cache[window.hwnd] = (area, message_list)
         return message_list
 
     def _rows(self, message_list: Any) -> list[Any]:
@@ -207,13 +224,13 @@ class UiaPerception:
         try:
             window = self.ensure_focus(window)
             area = self._message_area(window)
-            message_list = self._message_list(area)
+            message_list = self._message_list(window, area)
             viewport = rect_of(area)
             rows = self._rows(message_list)
             if not rows:
-                self.invalidate()
+                self.invalidate(window.hwnd)
                 area = self._message_area(window)
-                message_list = self._message_list(area)
+                message_list = self._message_list(window, area)
                 viewport = rect_of(area)
                 rows = self._rows(message_list)
             visible_rows = [
@@ -258,7 +275,7 @@ class UiaPerception:
             raise
         except Exception:
             # 消息行可能在扫描中途被虚拟列表回收；失效缓存后重试一次。
-            self.invalidate()
+            self.invalidate(window.hwnd)
             try:
                 return self._scan_once(window)
             except PerceptionError:
@@ -270,14 +287,14 @@ class UiaPerception:
         started = time.perf_counter()
         window = self.ensure_focus(window)
         area = self._message_area(window)
-        message_list = self._message_list(area)
+        message_list = self._message_list(window, area)
         viewport = rect_of(area)
         rows = self._rows(message_list)
         if not rows:
             # 缓存的元素可能已失效；重新解析一次再判定。
-            self.invalidate()
+            self.invalidate(window.hwnd)
             area = self._message_area(window)
-            message_list = self._message_list(area)
+            message_list = self._message_list(window, area)
             viewport = rect_of(area)
             rows = self._rows(message_list)
         if not rows:
@@ -324,9 +341,13 @@ class UiaPerception:
                 continue
             info = parse_card_name(card_text)
             sender = self._find_sender(row)
+            group_name = getattr(window, "group_name", None) or None
+            # 群窗口用群名（重名时带窗口句柄）作为去重作用域，避免多个窗口
+            # 的消息行 AutomationId 相同而互相覆盖。
+            scope_id = getattr(window, "group_key", None) or self.config.session.id
             message_key = make_message_key(
                 account_scope=self.config.session.account_scope,
-                session_id=self.config.session.id,
+                session_id=scope_id,
                 row_id=row_id,
                 sender=sender,
                 card_text=card_text,
@@ -342,6 +363,7 @@ class UiaPerception:
                 Candidate(
                     session_id=self.config.session.id,
                     account_scope=self.config.session.account_scope,
+                    group_name=group_name,
                     message_key=message_key,
                     message_row_id=row_id,
                     row_index=ordinal,

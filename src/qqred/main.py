@@ -27,7 +27,7 @@ from qqred.domain.models import GrabStatus, PerceptionError
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="Money_cliker M1 观察 / M2 人工确认 / M3 自动")
+    parser = argparse.ArgumentParser(description="HongBao Hunter：观察 / 人工确认 / 自动领取")
     parser.add_argument("--config", default="config.yaml", help="配置文件路径")
     parser.add_argument(
         "--mode",
@@ -41,7 +41,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--duration", type=float, default=None, help="运行时长（秒），默认直到 Ctrl+C")
     parser.add_argument("--debug", action="store_true", help="每次扫描都输出摘要")
     parser.add_argument("--check", action="store_true", help="只做窗口与辅助功能健康检查后退出")
-    parser.add_argument("--version", action="version", version=f"Money_cliker {__version__}")
+    parser.add_argument("--version", action="version", version=f"HongBao Hunter {__version__}")
     return parser.parse_args()
 
 
@@ -70,7 +70,7 @@ def main() -> int:
     try:
         acquire(f"MoneyCliker-{config.session.id}")
     except AlreadyRunning:
-        print("已有同会话实例在运行；请先停止另一个 Money_cliker 进程。")
+        print("已有同会话实例在运行；请先停止另一个 HongBao Hunter 进程。")
         return 2
     except OSError as exc:
         print(f"单实例检查失败: {exc}")
@@ -78,6 +78,26 @@ def main() -> int:
 
     if args.check:
         perception = UiaPerception(config)
+        if config.session.window_mode == "independent_windows":
+            groups = perception.detect_group_windows()
+            if not groups:
+                print("健康检查失败: 未检测到独立群窗口")
+                return 2
+            failed = False
+            for group in groups:
+                report = perception.health_check(group)
+                if report.ok:
+                    print(
+                        f"[{group.display_name}] 健康检查通过: "
+                        f"rows={report.rows} visible={report.visible_rows}"
+                    )
+                else:
+                    failed = True
+                    print(
+                        f"[{group.display_name}] 健康检查未通过: "
+                        f"reason={report.reason} rows={report.rows}"
+                    )
+            return 2 if failed else 0
         try:
             window = perception.find_target()
         except PerceptionError as exc:

@@ -49,12 +49,3 @@ def session_name(item: Any) -> str | None:
     if text is None:
         return None
     return (text.Name or "").strip() or None
-
-
-def session_names(window: Any) -> list[str]:
-    names: list[str] = []
-    for item in session_items(window):
-        name = session_name(item)
-        if name and name not in names:
-            names.append(name)
-    return names

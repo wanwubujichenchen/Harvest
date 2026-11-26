@@ -15,7 +15,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from qqred import __version__
-from qqred.adapters.uia_perception import UiaPerception
+from qqred.adapters.uia_windows import detect_group_windows
 from qqred.app.qq import (
     environment_status as qq_environment_status,
     find_qq_path,
@@ -38,6 +38,7 @@ class ApprovalSlot:
 
 def _candidate_payload(candidate: Candidate) -> dict[str, Any]:
     return {
+        "group_name": candidate.group_name,
         "card_type": candidate.card_type.value,
         "state": candidate.state.value,
         "title": candidate.title,
@@ -76,6 +77,7 @@ class DesktopApi:
             "amount": "0.00",
             "last_error": None,
             "pending_approval": None,
+            "groups": [],
         }
 
     def _attach_window(self, window: Any) -> None:
@@ -124,23 +126,49 @@ class DesktopApi:
         with self._lock:
             self.config = config
             self._state["mode"] = config.app.mode
-            self._state["target"] = self._target(config)
+            groups = self._state.get("groups") or []
+            if config.session.window_mode == "independent_windows" and groups:
+                self._state["target"] = "、".join(
+                    item.get("label") or item.get("name") or ""
+                    for item in groups
+                )
+            else:
+                self._state["target"] = self._target(config)
         return {"ok": True}
 
-    def list_chats(self, window_title: str | None = None) -> dict[str, Any]:
+    def detect_windows(self) -> dict[str, Any]:
+        """检测用户拖出的独立群窗口；只读，不产生输入。"""
         with self._lock:
             if self._worker is not None and self._worker.is_alive():
-                return {"ok": False, "error": "运行中不能读取群列表，请先停止。"}
+                return {
+                    "ok": False,
+                    "error": "运行中会持续自动检测群窗口，请查看运行日志或先停止。",
+                }
             config = self.config.model_copy(deep=True)
-        config.session.window_mode = "main"
-        config.session.window_title = (window_title or config.session.window_title or "QQ").strip()
-        if not config.session.target_chat:
-            config.session.target_chat = "__unused__"
         try:
-            names = UiaPerception(config).list_chats()
+            groups = detect_group_windows(
+                config.platform.process_name, config.platform.window_class
+            )
         except Exception as exc:
-            return {"ok": False, "error": f"读取会话列表失败: {exc}"}
-        return {"ok": True, "names": names}
+            return {"ok": False, "error": f"检测群窗口失败: {exc}"}
+        payload = [
+            {
+                "name": group.group_name,
+                "label": group.display_name,
+                "hwnd": f"0x{group.hwnd:x}",
+                "minimized": group.minimized,
+            }
+            for group in groups
+        ]
+        with self._lock:
+            self._state["groups"] = payload
+            if payload:
+                self._state["target"] = "、".join(
+                    item["label"] for item in payload
+                )
+            elif self.config.session.window_mode == "independent_windows":
+                self._state["target"] = "未检测到群窗口"
+        return {"ok": True, "groups": payload}
 
     def environment_status(self) -> dict[str, Any]:
         status = qq_environment_status(self.config.platform.qq_path)
@@ -236,6 +264,27 @@ class DesktopApi:
                 "error": "QQ 正在运行但未带 --force-renderer-accessibility，需要重启 QQ。",
             }
 
+        if config.session.window_mode == "independent_windows":
+            try:
+                groups = detect_group_windows(
+                    config.platform.process_name, config.platform.window_class
+                )
+            except Exception as exc:
+                return {
+                    "ok": False,
+                    "code": "group_windows_error",
+                    "error": f"检测群窗口失败: {exc}",
+                }
+            if not groups:
+                return {
+                    "ok": False,
+                    "code": "group_windows_not_found",
+                    "error": (
+                        "未检测到群聊天独立窗口。请先在 QQ 中把目标群拖出为"
+                        "独立聊天窗口，再点击开始。"
+                    ),
+                }
+
         if config != self.config:
             try:
                 save_config(config, self.config_path)
@@ -243,7 +292,8 @@ class DesktopApi:
                 return {"ok": False, "error": f"保存配置失败: {exc}"}
 
         with self._lock:
-            if self._worker is not None and self._worker.is_alive():                return {"ok": False, "error": "已有运行中的实例。"}
+            if self._worker is not None and self._worker.is_alive():
+                return {"ok": False, "error": "已有运行中的实例。"}
             self.config = config
             self._stats_count = 0
             self._stats_amount = Decimal("0")
@@ -256,6 +306,7 @@ class DesktopApi:
                 amount="0.00",
                 last_error=None,
                 pending_approval=None,
+                groups=[],
             )
             worker = RunnerThread(
                 config,
@@ -365,10 +416,22 @@ class DesktopApi:
         elif event == "chat_selected":
             if record.get("ok"):
                 self._state["target"] = record.get("chat") or self._state["target"]
+        elif event == "group_windows":
+            groups = record.get("groups") or []
+            self._state["groups"] = groups
+            labels = [item.get("label") or item.get("name") for item in groups]
+            self._state["target"] = (
+                "、".join(label for label in labels if label)
+                if labels
+                else "未检测到群窗口"
+            )
         elif event == "scan_summary":
+            group_name = record.get("group_name")
+            prefix = f"{group_name} · " if group_name else ""
             self._state["scan"] = (
-                f"{record.get('rows')} 行 / 可见 {record.get('visible_rows')} / "
-                f"候选 {record.get('candidates')} / {record.get('elapsed_ms')}ms"
+                f"{prefix}{record.get('rows')} 行 / 可见 "
+                f"{record.get('visible_rows')} / 候选 {record.get('candidates')} / "
+                f"{record.get('elapsed_ms')}ms"
             )
         elif event == "grab_finished" and record.get("status") == "success":
             self._stats_count += 1
@@ -394,6 +457,8 @@ class DesktopApi:
 
     @staticmethod
     def _target(config: Config) -> str:
+        if config.session.window_mode == "independent_windows":
+            return "自动检测"
         return (config.session.target_chat or config.session.window_title or "").strip()
 
     @staticmethod
