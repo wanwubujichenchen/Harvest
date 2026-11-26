@@ -59,17 +59,74 @@
 
     <nav class="tabs" aria-label="页面切换">
       <button class="tab active" type="button" data-tab="log">运行日志</button>
+      <button class="tab" type="button" data-tab="stats">统计</button>
       <button class="tab" type="button" data-tab="config">配置</button>
     </nav>
 
     <section id="panel-log" class="panel active">
       <div class="panel-toolbar">
         <button id="clearLogBtn" class="btn ghost" type="button">清空日志</button>
+        <button id="exportLogBtn" class="btn ghost" type="button">导出可见日志</button>
         <button id="openDataBtn" class="btn ghost" type="button">打开数据目录</button>
+        <input id="logFilter" type="text" placeholder="筛选群名/关键词">
+        <select id="logLevel">
+          <option value="all">全部</option>
+          <option value="grab">领取/结果</option>
+          <option value="auto">自动/扫描</option>
+          <option value="error">错误</option>
+        </select>
         <span id="previewBadge" class="badge hidden">浏览器预览模式</span>
         <span id="logHint" class="toolbar-hint"></span>
       </div>
       <div id="log" class="log" role="log" aria-live="polite"></div>
+    </section>
+
+    <section id="panel-stats" class="panel">
+      <div class="panel-toolbar">
+        <div class="segmented" id="statsScope">
+          <button class="segment active" type="button" data-scope="current">本次运行</button>
+          <button class="segment" type="button" data-scope="all">总计</button>
+        </div>
+        <div class="segmented" id="statsGroupMode">
+          <button class="segment active" type="button" data-group="all">所有群</button>
+          <button class="segment" type="button" data-group="per_group">每群</button>
+        </div>
+        <button id="refreshStatsBtn" class="btn ghost small" type="button">刷新</button>
+        <span id="statsHint" class="hint"></span>
+      </div>
+      <section class="status-grid">
+        <article class="card">
+          <span class="label">成功次数</span>
+          <strong id="statsCount">0</strong>
+        </article>
+        <article class="card">
+          <span class="label">领取金额</span>
+          <strong id="statsAmount">0.00 元</strong>
+        </article>
+        <article class="card">
+          <span class="label">尝试次数</span>
+          <strong id="statsAttempts">0</strong>
+        </article>
+        <article class="card">
+          <span class="label">运行</span>
+          <strong id="statsRun">-</strong>
+        </article>
+      </section>
+      <div id="statsTableWrap" class="card hidden">
+        <table class="stats-table">
+          <thead>
+            <tr>
+              <th>群聊</th>
+              <th>成功</th>
+              <th>金额</th>
+              <th>尝试</th>
+              <th>最近</th>
+            </tr>
+          </thead>
+          <tbody id="statsTable"></tbody>
+        </table>
+      </div>
+      <p id="statsEmpty" class="hint">暂无统计数据。</p>
     </section>
 
     <section id="panel-config" class="panel">

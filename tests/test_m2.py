@@ -83,6 +83,95 @@ class AttemptStoreTest(unittest.TestCase):
             finally:
                 store.close()
 
+    def test_run_and_group_stats(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            store = AttemptStore(Path(tmp) / "attempts.sqlite3")
+            try:
+                store.start_run(
+                    "run-1", "automatic", started_at=datetime(2026, 1, 1, 10, 0)
+                )
+                store.start(
+                    "k1", "r1", run_id="run-1", group_name="群A", account="me"
+                )
+                store.finish("k1", GrabStatus.SUCCESS, amount=Decimal("0.01"))
+                store.start(
+                    "k2", "r2", run_id="run-1", group_name="群B", account="me"
+                )
+                store.finish("k2", GrabStatus.FINISHED)
+                store.finish_run("run-1", "success")
+
+                store.start_run(
+                    "run-2", "automatic", started_at=datetime(2026, 1, 1, 11, 0)
+                )
+                store.start(
+                    "k3", "r3", run_id="run-2", group_name="群A", account="me"
+                )
+                store.finish("k3", GrabStatus.SUCCESS, amount=Decimal("0.02"))
+
+                current = store.stats(run_id="run-1")
+                self.assertEqual(current["summary"]["attempt_count"], 2)
+                self.assertEqual(current["summary"]["success_count"], 1)
+                self.assertEqual(current["summary"]["amount"], "0.01")
+                by_name = {
+                    group["group_name"]: group for group in current["groups"]
+                }
+                self.assertEqual(by_name["群A"]["success_count"], 1)
+                self.assertEqual(by_name["群A"]["attempt_count"], 1)
+                self.assertEqual(by_name["群B"]["success_count"], 0)
+                self.assertEqual(by_name["群B"]["attempt_count"], 1)
+
+                overall = store.stats()
+                self.assertEqual(overall["summary"]["attempt_count"], 3)
+                self.assertEqual(overall["summary"]["success_count"], 2)
+                self.assertEqual(overall["summary"]["amount"], "0.03")
+                self.assertEqual(store.latest_run_id(), "run-2")
+                self.assertEqual(store.get_run("run-1")["status"], "success")
+            finally:
+                store.close()
+
+    def test_v1_schema_is_archived(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "attempts.sqlite3"
+            connection = sqlite3.connect(path)
+            connection.execute(
+                """
+                CREATE TABLE attempts (
+                    message_key TEXT PRIMARY KEY,
+                    message_row_id TEXT,
+                    started_at TEXT NOT NULL,
+                    input_issued INTEGER NOT NULL DEFAULT 0,
+                    status TEXT,
+                    amount TEXT,
+                    error TEXT
+                )
+                """
+            )
+            connection.execute(
+                """
+                INSERT INTO attempts
+                    (message_key, message_row_id, started_at, input_issued,
+                     status, amount, error)
+                VALUES ('old', 'row', '2026-01-01T00:00:00', 1,
+                        'success', '0.01', NULL)
+                """
+            )
+            connection.commit()
+            connection.close()
+
+            store = AttemptStore(path)
+            try:
+                self.assertFalse(store.has_attempt("old"))
+                tables = {
+                    row["name"]
+                    for row in store.connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table'"
+                    )
+                }
+                self.assertIn("attempts_legacy_v1", tables)
+                self.assertEqual(store.stats()["summary"]["attempt_count"], 0)
+            finally:
+                store.close()
+
 
 class QuietHoursTest(unittest.TestCase):
     def test_overnight_range(self) -> None:
@@ -203,7 +292,9 @@ class FakeStore:
     def has_attempt(self, message_key: str) -> bool:
         return False
 
-    def start(self, message_key: str, message_row_id: str | None) -> None:
+    def start(
+        self, message_key: str, message_row_id: str | None, **kwargs
+    ) -> None:
         if "start" in self.fail_on:
             raise sqlite3.OperationalError("disk I/O error")
 

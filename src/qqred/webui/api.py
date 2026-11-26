@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import copy
 import os
+import sqlite3
 import threading
 import uuid
 from collections import deque
@@ -15,6 +16,7 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from qqred import __version__
+from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.uia_windows import detect_group_windows
 from qqred.app.qq import (
     environment_status as qq_environment_status,
@@ -79,6 +81,7 @@ class DesktopApi:
             "pending_approval": None,
             "groups": [],
             "window_status": {},
+            "run_id": None,
         }
 
     def _attach_window(self, window: Any) -> None:
@@ -113,6 +116,42 @@ class DesktopApi:
                 "events": events,
                 "state": copy.deepcopy(self._state),
             }
+
+    def stats(self, scope: str = "current") -> dict[str, Any]:
+        """统计：scope=current 表示本次/最近一次运行，all 表示总计。"""
+        if scope not in ("current", "all"):
+            return {"ok": False, "error": "scope 只能是 current 或 all"}
+        with self._lock:
+            config = self.config.model_copy(deep=True)
+            run_id = self._state.get("run_id")
+        data_dir = resolve_data_dir(config, self.config_path)
+        store: AttemptStore | None = None
+        try:
+            store = AttemptStore(data_dir / "attempts.sqlite3")
+            if scope == "current" and not run_id:
+                run_id = store.latest_run_id()
+            selected_run = (
+                store.get_run(run_id)
+                if scope == "current" and run_id
+                else None
+            )
+            data = store.stats(
+                run_id=run_id if scope == "current" else None
+            )
+            return {
+                "ok": True,
+                "scope": scope,
+                "run_id": run_id if scope == "current" else None,
+                "run": selected_run,
+                "summary": data["summary"],
+                "groups": data["groups"],
+                "runs": store.recent_runs(10),
+            }
+        except (OSError, sqlite3.Error) as exc:
+            return {"ok": False, "error": f"读取统计失败: {exc}"}
+        finally:
+            if store is not None:
+                store.close()
 
     def save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
@@ -314,6 +353,7 @@ class DesktopApi:
                 last_error=None,
                 pending_approval=None,
                 groups=[],
+                run_id=None,
             )
             worker = RunnerThread(
                 config,
@@ -420,6 +460,7 @@ class DesktopApi:
         if event == "run_started":
             self._state["running"] = True
             self._state["mode"] = record.get("mode") or self._state["mode"]
+            self._state["run_id"] = record.get("run_id") or self._state.get("run_id")
         elif event == "chat_selected":
             if record.get("ok"):
                 self._state["target"] = record.get("chat") or self._state["target"]

@@ -32,6 +32,9 @@ class GrabRunner:
         store: AttemptStore,
         logger: JsonlLogger,
         reporter: Callable[[str], None] | None = None,
+        *,
+        run_id: str = "",
+        account: str | None = None,
     ) -> None:
         self.config = config
         self.perception = perception
@@ -39,6 +42,12 @@ class GrabRunner:
         self.store = store
         self.logger = logger
         self._report = reporter or print
+        self.run_id = run_id
+        self.account = (
+            account
+            or config.session.self_name
+            or config.session.account_scope
+        )
 
     def _finish(
         self,
@@ -74,7 +83,13 @@ class GrabRunner:
 
         started = time.monotonic()
         try:
-            self.store.start(candidate.message_key, candidate.message_row_id)
+            self.store.start(
+                candidate.message_key,
+                candidate.message_row_id,
+                run_id=self.run_id or None,
+                group_name=candidate.group_name,
+                account=self.account,
+            )
         except (sqlite3.Error, OSError) as exc:
             self.logger.log(
                 "store_failed",

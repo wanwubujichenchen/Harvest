@@ -15,6 +15,14 @@
     confirmResolver: null,
     detectingGroups: false,
     groupsSignature: "",
+    statsScope: "current",
+    statsGroupMode: "all",
+    statsData: null,
+    statsLoading: false,
+    lastStatsAt: 0,
+    logEntries: [],
+    logFilter: "",
+    logLevel: "all",
   };
 
   let toastTimer = null;
@@ -129,6 +137,92 @@
     config.action.scroll_to_bottom = $("scrollBottom").checked;
     config.action.restore_foreground = $("restoreForeground").checked;
     return config;
+  }
+
+  async function refreshStats() {
+    if (state.statsLoading) return;
+    state.statsLoading = true;
+    state.lastStatsAt = Date.now();
+    const button = $("refreshStatsBtn");
+    button.disabled = true;
+    $("statsHint").textContent = "正在读取统计…";
+    try {
+      const data = await api().stats(state.statsScope);
+      if (!data || !data.ok) {
+        $("statsHint").textContent = (data && data.error) || "读取统计失败";
+        return;
+      }
+      state.statsData = data;
+      renderStats();
+      if (data.scope === "current") {
+        $("statsHint").textContent = data.run
+          ? `运行 ${data.run.run_id} · ${modeName(data.run.mode)} · ${formatTime(data.run.started_at)}`
+          : "暂无运行记录";
+      } else {
+        $("statsHint").textContent = `全部运行汇总（显示最近 ${(data.runs || []).length} 次）`;
+      }
+    } catch (error) {
+      $("statsHint").textContent = `读取统计失败：${error}`;
+    } finally {
+      state.statsLoading = false;
+      button.disabled = false;
+    }
+  }
+
+  function renderStats() {
+    const data = state.statsData;
+    if (!data) return;
+    const summary = data.summary || {};
+    $("statsCount").textContent = summary.success_count ?? 0;
+    $("statsAmount").textContent = `${summary.amount ?? "0.00"} 元`;
+    $("statsAttempts").textContent = summary.attempt_count ?? 0;
+    $("statsRun").textContent =
+      data.scope === "current"
+        ? data.run
+          ? `${modeName(data.run.mode)} · ${formatTime(data.run.started_at)}`
+          : "暂无运行"
+        : "全部运行";
+
+    const perGroup = state.statsGroupMode === "per_group";
+    $("statsTableWrap").classList.toggle("hidden", !perGroup);
+    if (perGroup) {
+      const tbody = $("statsTable");
+      tbody.innerHTML = "";
+      const groups = data.groups || [];
+      if (!groups.length) {
+        const row = document.createElement("tr");
+        const cell = document.createElement("td");
+        cell.colSpan = 5;
+        cell.className = "hint";
+        cell.textContent = "暂无群统计";
+        row.appendChild(cell);
+        tbody.appendChild(row);
+      } else {
+        for (const group of groups) {
+          const row = document.createElement("tr");
+          const name = document.createElement("td");
+          name.textContent = group.group_name || "未知群";
+          const count = document.createElement("td");
+          count.textContent = group.success_count ?? 0;
+          const amount = document.createElement("td");
+          amount.className = "amount";
+          amount.textContent = `${group.amount ?? "0.00"} 元`;
+          const attempts = document.createElement("td");
+          attempts.textContent = group.attempt_count ?? 0;
+          const last = document.createElement("td");
+          last.textContent = formatTime(group.last_at);
+          row.append(name, count, amount, attempts, last);
+          tbody.appendChild(row);
+        }
+      }
+    }
+    const hasAttempts = Number(summary.attempt_count || 0) > 0;
+    $("statsEmpty").classList.toggle("hidden", hasAttempts);
+  }
+
+  function formatTime(value) {
+    if (!value) return "-";
+    return String(value).replace("T", " ").slice(0, 19);
   }
 
   function updateState(snapshot) {
@@ -248,6 +342,12 @@
       }
       state.eventSeq = Math.max(state.eventSeq, result.event_seq || 0);
       updateState(result.state);
+      if (
+        $("panel-stats").classList.contains("active")
+        && Date.now() - state.lastStatsAt > 3000
+      ) {
+        refreshStats();
+      }
       state.lastErrorToast = false;
     } catch (error) {
       if (!state.lastErrorToast) {
@@ -281,6 +381,13 @@
         "切换目标群失败：请确认 QQ 以 --force-renderer-accessibility 启动，且群名正确。",
         true,
       );
+    }
+    if (
+      ["run_started", "grab_finished", "run_finished", "runner_exit"].includes(event)
+      && $("panel-stats").classList.contains("active")
+    ) {
+      state.lastStatsAt = 0;
+      refreshStats();
     }
   }
 
@@ -317,21 +424,85 @@
     }
   }
 
-  function appendLine(text) {
+  function lineClass(text) {
+    if (text.startsWith("[错误]") || text.includes("失败")) return "err";
+    if (text.includes("[领取]")) return "grab";
+    if (text.includes("[结果]") || text.includes("[完成]")) return "ok";
+    if (text.includes("[自动]") || text.includes("[扫描]")) return "dim";
+    return "";
+  }
+
+  function matchesLogFilter(text) {
+    const keyword = state.logFilter.trim().toLowerCase();
+    if (keyword && !text.toLowerCase().includes(keyword)) return false;
+    if (state.logLevel === "all") return true;
+    const cls = lineClass(text);
+    if (state.logLevel === "error") return cls === "err";
+    if (state.logLevel === "grab") return cls === "grab" || cls === "ok";
+    if (state.logLevel === "auto") return cls === "dim";
+    return true;
+  }
+
+  function appendLineDom(text) {
     const log = $("log");
     const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
     const line = document.createElement("div");
     line.className = "log-line";
-    if (text.startsWith("[错误]") || text.includes("失败")) line.classList.add("err");
-    else if (text.startsWith("[领取]")) line.classList.add("grab");
-    else if (text.startsWith("[结果]") || text.startsWith("[完成]")) line.classList.add("ok");
-    else if (text.startsWith("[自动]") || text.startsWith("[扫描]")) line.classList.add("dim");
+    const cls = lineClass(text);
+    if (cls) line.classList.add(cls);
     line.textContent = text;
     log.appendChild(line);
     while (log.childElementCount > 3000) {
       log.removeChild(log.firstElementChild);
     }
     if (nearBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function appendLine(text) {
+    state.logEntries.push(text);
+    while (state.logEntries.length > 3000) state.logEntries.shift();
+    if (matchesLogFilter(text)) appendLineDom(text);
+  }
+
+  function renderLog() {
+    const log = $("log");
+    log.innerHTML = "";
+    const fragment = document.createDocumentFragment();
+    const visible = state.logEntries.filter(matchesLogFilter);
+    for (const text of visible.slice(-3000)) {
+      const line = document.createElement("div");
+      line.className = "log-line";
+      const cls = lineClass(text);
+      if (cls) line.classList.add(cls);
+      line.textContent = text;
+      fragment.appendChild(line);
+    }
+    log.appendChild(fragment);
+    log.scrollTop = log.scrollHeight;
+  }
+
+  function exportVisibleLog() {
+    const lines = state.logEntries.filter(matchesLogFilter);
+    if (!lines.length) {
+      toast("没有可导出的日志", true);
+      return;
+    }
+    const stamp = new Date()
+      .toISOString()
+      .replace(/[:.]/g, "-")
+      .slice(0, 19);
+    const blob = new Blob([`${lines.join("\n")}\n`], {
+      type: "text/plain;charset=utf-8",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `HongBaoHunter-log-${stamp}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    URL.revokeObjectURL(url);
+    toast(`已导出 ${lines.length} 行日志`);
   }
 
   function toast(message, isError = false) {
@@ -350,6 +521,7 @@
     document.querySelectorAll(".panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
+    if (name === "stats") refreshStats();
   }
 
   function bindUi() {
@@ -409,9 +581,44 @@
 
     $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
+    $("statsScope").querySelectorAll(".segment").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.statsScope = button.dataset.scope || "current";
+        $("statsScope")
+          .querySelectorAll(".segment")
+          .forEach((item) => item.classList.toggle("active", item === button));
+        refreshStats();
+      });
+    });
+
+    $("statsGroupMode").querySelectorAll(".segment").forEach((button) => {
+      button.addEventListener("click", () => {
+        state.statsGroupMode = button.dataset.group || "all";
+        $("statsGroupMode")
+          .querySelectorAll(".segment")
+          .forEach((item) => item.classList.toggle("active", item === button));
+        renderStats();
+      });
+    });
+
+    $("refreshStatsBtn").addEventListener("click", () => refreshStats());
+
     $("clearLogBtn").addEventListener("click", () => {
+      state.logEntries = [];
       $("log").innerHTML = "";
     });
+
+    $("logFilter").addEventListener("input", () => {
+      state.logFilter = $("logFilter").value;
+      renderLog();
+    });
+
+    $("logLevel").addEventListener("change", () => {
+      state.logLevel = $("logLevel").value;
+      renderLog();
+    });
+
+    $("exportLogBtn").addEventListener("click", exportVisibleLog);
 
     $("openDataBtn").addEventListener("click", async () => {
       try {
@@ -718,6 +925,55 @@
           { name: "示例群二", label: "示例群二", hwnd: "0xf0c16", minimized: true },
         ];
         return { ok: true, groups: runtime.groups };
+      },
+      async stats(scope) {
+        const groups = [
+          {
+            group_name: "示例群",
+            attempt_count: 3,
+            success_count: 2,
+            amount: "0.02",
+            last_at: "2026-11-26T20:45:00",
+          },
+          {
+            group_name: "示例群二",
+            attempt_count: 2,
+            success_count: 1,
+            amount: "0.01",
+            last_at: "2026-11-26T20:42:00",
+          },
+        ];
+        return {
+          ok: true,
+          scope,
+          run_id: scope === "current" ? "preview-run" : null,
+          run:
+            scope === "current"
+              ? {
+                  run_id: "preview-run",
+                  mode: "automatic",
+                  started_at: "2026-11-26T20:40:00",
+                  status: "success",
+                }
+              : null,
+          summary: {
+            attempt_count: 5,
+            success_count: 3,
+            unknown_count: 0,
+            other_count: 2,
+            amount: "0.03",
+            last_at: "2026-11-26T20:45:00",
+          },
+          groups,
+          runs: [
+            {
+              run_id: "preview-run",
+              mode: "automatic",
+              started_at: "2026-11-26T20:40:00",
+              status: "success",
+            },
+          ],
+        };
       },
       async start_run(payload) {
         Object.assign(config, payload);

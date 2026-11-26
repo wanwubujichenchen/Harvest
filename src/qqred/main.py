@@ -118,15 +118,15 @@ def main() -> int:
         return 2
     perception = UiaPerception(config)
 
-    store: AttemptStore | None = None
-    action: UiaAction | None = None
-    grab_runner: GrabRunner | None = None
-    if config.app.mode in ("assist", "automatic"):
-        try:
-            store = AttemptStore(Path(config.app.data_dir) / "attempts.sqlite3")
-        except (OSError, sqlite3.Error) as exc:
-            print(f"尝试记录不可用: {exc}")
-            return 2
+    try:
+        store = AttemptStore(Path(config.app.data_dir) / "attempts.sqlite3")
+    except (OSError, sqlite3.Error) as exc:
+        print(f"尝试/运行记录不可用: {exc}")
+        return 2
+
+    run_recorded = False
+    run_status = "failed"
+    try:
         recovered = store.mark_pending_unknown()
         if recovered:
             logger.log("attempt_recovered", count=recovered)
@@ -135,26 +135,51 @@ def main() -> int:
             unknown = store.count_status(GrabStatus.UNKNOWN)
             if unknown:
                 print(f"存在 {unknown} 条未复核的 unknown 尝试，拒绝启动 automatic。")
-                store.close()
                 return 2
-        action = UiaAction(config)
-        grab_runner = GrabRunner(config, perception, action, store, logger)
 
-    runner = ObserveRunner(
-        config,
-        perception,
-        logger,
-        run_id,
-        grab_runner=grab_runner,
-        approved_keys=set(args.approve),
-        non_interactive=args.non_interactive,
-        action=action,
-    )
-    try:
-        return runner.run(once=args.once, duration_seconds=args.duration, debug=args.debug)
+        store.start_run(run_id, config.app.mode)
+        run_recorded = True
+        action: UiaAction | None = None
+        grab_runner: GrabRunner | None = None
+        if config.app.mode in ("assist", "automatic"):
+            action = UiaAction(config)
+            grab_runner = GrabRunner(
+                config,
+                perception,
+                action,
+                store,
+                logger,
+                run_id=run_id,
+                account=(
+                    config.session.self_name or config.session.account_scope
+                ),
+            )
+
+        runner = ObserveRunner(
+            config,
+            perception,
+            logger,
+            run_id,
+            grab_runner=grab_runner,
+            approved_keys=set(args.approve),
+            non_interactive=args.non_interactive,
+            action=action,
+        )
+        code = runner.run(
+            once=args.once, duration_seconds=args.duration, debug=args.debug
+        )
+        run_status = "success" if code == 0 else "failed"
+        return code
+    except KeyboardInterrupt:
+        run_status = "stopped"
+        raise
     finally:
-        if store is not None:
-            store.close()
+        if run_recorded:
+            try:
+                store.finish_run(run_id, run_status)
+            except (sqlite3.Error, OSError) as exc:
+                print(f"运行记录收尾失败: {exc}")
+        store.close()
 
 
 if __name__ == "__main__":

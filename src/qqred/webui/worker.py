@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 import uuid
 from pathlib import Path
@@ -76,6 +77,9 @@ class RunnerThread(threading.Thread):
             return 2
 
         store: AttemptStore | None = None
+        run_id = ""
+        run_recorded = False
+        run_status = "failed"
         try:
             data_dir = resolve_data_dir(self.config, self.config_path)
             run_id = uuid.uuid4().hex[:12]
@@ -85,25 +89,33 @@ class RunnerThread(threading.Thread):
                 self.config.session.id,
                 sink=self._on_event,
             )
+            try:
+                store = AttemptStore(data_dir / "attempts.sqlite3")
+            except (OSError, sqlite3.Error) as exc:
+                self._on_line(f"尝试/运行记录不可用: {exc}")
+                return 2
+
+            recovered = store.mark_pending_unknown()
+            if recovered:
+                logger.log("attempt_recovered", count=recovered)
+                self._on_line(
+                    f"已将 {recovered} 条未完成的尝试标记为 unknown，不自动重试。"
+                )
+            if self.config.app.mode == "automatic":
+                unknown = store.count_status(GrabStatus.UNKNOWN)
+                if unknown:
+                    self._on_line(
+                        f"存在 {unknown} 条未复核的 unknown 尝试，拒绝启动 automatic。"
+                    )
+                    return 2
+
+            store.start_run(run_id, self.config.app.mode)
+            run_recorded = True
             perception = UiaPerception(self.config)
             action: UiaAction | None = None
             grab_runner: GrabRunner | None = None
 
             if self.config.app.mode in ("assist", "automatic"):
-                store = AttemptStore(data_dir / "attempts.sqlite3")
-                recovered = store.mark_pending_unknown()
-                if recovered:
-                    logger.log("attempt_recovered", count=recovered)
-                    self._on_line(
-                        f"已将 {recovered} 条未完成的尝试标记为 unknown，不自动重试。"
-                    )
-                if self.config.app.mode == "automatic":
-                    unknown = store.count_status(GrabStatus.UNKNOWN)
-                    if unknown:
-                        self._on_line(
-                            f"存在 {unknown} 条未复核的 unknown 尝试，拒绝启动 automatic。"
-                        )
-                        return 2
                 action = UiaAction(self.config)
                 grab_runner = GrabRunner(
                     self.config,
@@ -112,6 +124,11 @@ class RunnerThread(threading.Thread):
                     store,
                     logger,
                     reporter=self._on_line,
+                    run_id=run_id,
+                    account=(
+                        self.config.session.self_name
+                        or self.config.session.account_scope
+                    ),
                 )
 
             runner = ObserveRunner(
@@ -126,10 +143,23 @@ class RunnerThread(threading.Thread):
             )
             self._runner = runner
             if self._stop_flag.is_set():
+                run_status = "stopped"
                 return 0
-            return runner.run()
+            code = runner.run()
+            if self._stop_flag.is_set():
+                run_status = "stopped"
+            elif code == 0:
+                run_status = "success"
+            else:
+                run_status = "failed"
+            return code
         finally:
             self._runner = None
             if store is not None:
+                if run_recorded:
+                    try:
+                        store.finish_run(run_id, run_status)
+                    except (sqlite3.Error, OSError) as exc:
+                        self._on_line(f"运行记录收尾失败: {exc}")
                 store.close()
             release()

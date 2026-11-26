@@ -21,6 +21,7 @@ venv/
 *.sqlite3
 
 # IDE / 浏览器预览临时产物
+.trae/
 .trae-html-share-packages/
 
 # UIAutomation 运行日志

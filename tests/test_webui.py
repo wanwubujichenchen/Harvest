@@ -2,10 +2,14 @@ from __future__ import annotations
 
 import tempfile
 import unittest
+from datetime import datetime
+from decimal import Decimal
 from pathlib import Path
 
 from qqred import __version__
+from qqred.adapters.attempt_store import AttemptStore
 from qqred.config import Config, SessionConfig, load_config, save_config
+from qqred.domain.models import GrabStatus
 from qqred.webui.api import DesktopApi
 
 
@@ -103,6 +107,26 @@ class WebuiApiTest(unittest.TestCase):
         pending = self.api.poll(0, 0)["state"]["pending_approval"]
         self.assertEqual(pending["id"], "req-1")
         self.assertEqual(pending["candidate"]["title"], "恭喜发财")
+
+    def test_stats_returns_summary_and_groups(self) -> None:
+        data_dir = Path(self.tmp.name) / "data"
+        store = AttemptStore(data_dir / "attempts.sqlite3")
+        store.start_run(
+            "run-1", "automatic", started_at=datetime(2026, 1, 1, 10, 0)
+        )
+        store.start(
+            "key-1", "row-1", run_id="run-1", group_name="群A", account="me"
+        )
+        store.finish("key-1", GrabStatus.SUCCESS, amount=Decimal("0.01"))
+        store.finish_run("run-1", "success")
+        store.close()
+
+        result = self.api.stats("all")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["summary"]["success_count"], 1)
+        self.assertEqual(result["summary"]["amount"], "0.01")
+        self.assertEqual(result["groups"][0]["group_name"], "群A")
+        self.assertEqual(result["runs"][0]["run_id"], "run-1")
 
 
 if __name__ == "__main__":
