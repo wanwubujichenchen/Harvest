@@ -44,16 +44,10 @@
     </section>
 
     <section class="toolbar">
-      <label class="field-inline">
-        <span>模式</span>
-        <select id="modeSelect">
-          <option value="automatic">自动领取</option>
-          <option value="observe">只观察</option>
-          <option value="assist">人工确认</option>
-        </select>
-      </label>
+      <span class="field-inline"><span>模式</span><strong>自动领取</strong></span>
       <button id="startBtn" class="btn primary" type="button">开始</button>
       <button id="stopBtn" class="btn danger" type="button" disabled>停止</button>
+      <span id="startHint" class="hint err" role="status"></span>
       <span class="toolbar-hint">关闭窗口会隐藏到托盘</span>
     </section>
 
@@ -178,7 +172,6 @@
             <label>静默时段
               <input id="quietHours" type="text" placeholder="例如 23:30-07:30；多个用逗号分隔">
             </label>
-            <label class="check span2"><input id="allowAutomatic" type="checkbox"> 允许自动领取（automatic 总开关）</label>
           </div>
         </fieldset>
 
@@ -200,9 +193,26 @@
           </div>
         </fieldset>
 
+        <fieldset class="card">
+          <legend>界面与退出</legend>
+          <div class="form-grid">
+            <label class="check span2"><input id="clearLogOnRun" type="checkbox"> 每次开始运行时自动清空控制台</label>
+            <label class="check span2"><input id="exitPromptEnabled" type="checkbox"> 显示退出确认弹窗</label>
+            <label class="check span2"><input id="exitCloseQqDefault" type="checkbox"> 退出时默认同时关闭 QQ</label>
+            <label>不再提醒时的默认动作
+              <select id="exitDefaultAction">
+                <option value="quit">退出程序</option>
+                <option value="tray">最小化到托盘</option>
+              </select>
+            </label>
+            <label class="span2">退出弹窗文案
+              <textarea id="exitPromptText" rows="3"></textarea>
+            </label>
+          </div>
+        </fieldset>
+
         <div class="form-actions">
-          <button id="saveBtn" class="btn primary" type="button">保存配置</button>
-          <span id="saveHint" class="hint"></span>
+          <span id="configStatus" class="hint">配置修改后自动保存</span>
         </div>
       </form>
     </section>
@@ -222,6 +232,20 @@
       <div class="modal-actions">
         <button id="rejectBtn" class="btn ghost" type="button">跳过</button>
         <button id="approveBtn" class="btn primary" type="button">领取</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="exitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exitTitle">
+    <div class="modal-card">
+      <h2 id="exitTitle">退出 HongBao Hunter</h2>
+      <p id="exitMessage" class="modal-message"></p>
+      <label class="check"><input id="exitCloseQq" type="checkbox"> 退出时同时关闭 QQ</label>
+      <label class="check"><input id="exitRemember" type="checkbox"> 以后不再提醒（按本次选择处理）</label>
+      <div class="modal-actions">
+        <button id="exitCancelBtn" class="btn ghost" type="button">取消</button>
+        <button id="exitTrayBtn" class="btn ghost" type="button">最小化到托盘</button>
+        <button id="exitQuitBtn" class="btn primary" type="button">退出程序</button>
       </div>
     </div>
   </div>

@@ -23,6 +23,9 @@
     logEntries: [],
     logFilter: "",
     logLevel: "all",
+    fillingForm: false,
+    configSaveTimer: null,
+    configSaving: false,
   };
 
   let toastTimer = null;
@@ -81,26 +84,31 @@
   }
 
   function fillForm(config) {
-    const mode = config.app.mode || "observe";
-    if ([...$("modeSelect").options].some((option) => option.value === mode)) {
-      $("modeSelect").value = mode;
+    state.fillingForm = true;
+    try {
+      $("selfName").value = config.session.self_name || "";
+      const types = config.policy.allowed_types || [];
+      $("typeNormal").checked = types.includes("normal");
+      $("typeLucky").checked = types.includes("lucky");
+      $("skipSelf").checked = Boolean(config.policy.skip_self);
+      $("cooldown").value = config.policy.cooldown_seconds ?? 3;
+      $("maxHour").value = config.policy.max_actions_per_hour ?? 0;
+      $("maxDay").value = config.policy.max_actions_per_day ?? 0;
+      $("quietHours").value = (config.policy.quiet_hours || []).join(", ");
+      $("freshRows").value = config.perception.fresh_row_window ?? 3;
+      $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
+      $("restoreForeground").checked = Boolean(config.action.restore_foreground);
+      $("dataDirText").textContent = config.app.data_dir || "./data";
+      $("qqPath").value = config.platform.qq_path || "";
+      const ui = config.ui || {};
+      $("clearLogOnRun").checked = Boolean(ui.clear_log_on_run);
+      $("exitPromptEnabled").checked = ui.exit_prompt_enabled !== false;
+      $("exitCloseQqDefault").checked = Boolean(ui.exit_close_qq);
+      $("exitDefaultAction").value = ui.exit_default_action || "quit";
+      $("exitPromptText").value = ui.exit_prompt_text || "";
+    } finally {
+      state.fillingForm = false;
     }
-    $("selfName").value = config.session.self_name || "";
-    const types = config.policy.allowed_types || [];
-    $("typeNormal").checked = types.includes("normal");
-    $("typeLucky").checked = types.includes("lucky");
-    $("skipSelf").checked = Boolean(config.policy.skip_self);
-    $("cooldown").value = config.policy.cooldown_seconds ?? 3;
-    $("maxHour").value = config.policy.max_actions_per_hour ?? 0;
-    $("maxDay").value = config.policy.max_actions_per_day ?? 0;
-    $("quietHours").value = (config.policy.quiet_hours || []).join(", ");
-    $("allowAutomatic").checked = Boolean(config.policy.allow_automatic);
-    $("freshRows").value = config.perception.fresh_row_window ?? 3;
-    $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
-    $("restoreForeground").checked = Boolean(config.action.restore_foreground);
-    $("dataDirText").textContent = config.app.data_dir || "./data";
-    $("qqPath").value = config.platform.qq_path || "";
-    $("modeSelect").title = "只观察不会领取；系统会自动识别所有独立群窗口。";
   }
 
   function collectConfig() {
@@ -111,7 +119,7 @@
     config.perception = config.perception || {};
     config.action = config.action || {};
 
-    config.app.mode = $("modeSelect").value;
+    config.app.mode = "automatic";
     // 目标群由用户拖出的独立窗口决定，不再保存群号/群名列表。
     config.session.window_mode = "independent_windows";
     config.session.window_title = config.session.window_title || "QQ";
@@ -131,12 +139,50 @@
       .split(/[,，;；\s]+/)
       .map((item) => item.trim())
       .filter(Boolean);
-    config.policy.allow_automatic = $("allowAutomatic").checked;
+    config.policy.allow_automatic = true;
 
     config.perception.fresh_row_window = Number($("freshRows").value || 3);
     config.action.scroll_to_bottom = $("scrollBottom").checked;
     config.action.restore_foreground = $("restoreForeground").checked;
+
+    config.ui = config.ui || {};
+    config.ui.exit_prompt_enabled = $("exitPromptEnabled").checked;
+    config.ui.exit_close_qq = $("exitCloseQqDefault").checked;
+    config.ui.exit_default_action = $("exitDefaultAction").value;
+    config.ui.exit_prompt_text =
+      $("exitPromptText").value.trim() || "退出 HongBao Hunter？";
+    config.ui.clear_log_on_run = $("clearLogOnRun").checked;
     return config;
+  }
+
+  function scheduleConfigSave() {
+    if (state.fillingForm || !state.baseConfig) return;
+    window.clearTimeout(state.configSaveTimer);
+    state.configSaveTimer = window.setTimeout(saveConfigNow, 350);
+  }
+
+  async function saveConfigNow() {
+    if (state.configSaving || !state.baseConfig) return;
+    state.configSaving = true;
+    const config = collectConfig();
+    try {
+      const result = await api().save_config(config);
+      if (!result || !result.ok) {
+        $("configStatus").textContent =
+          (result && result.error) || "自动保存失败";
+        $("configStatus").classList.add("err");
+        return;
+      }
+      state.baseConfig = config;
+      $("configStatus").classList.remove("err");
+      $("configStatus").textContent =
+        `已自动保存 ${new Date().toLocaleTimeString()}`;
+    } catch (error) {
+      $("configStatus").textContent = `自动保存失败：${error}`;
+      $("configStatus").classList.add("err");
+    } finally {
+      state.configSaving = false;
+    }
   }
 
   async function refreshStats() {
@@ -246,7 +292,6 @@
 
     $("startBtn").disabled = running;
     $("stopBtn").disabled = !running;
-    $("modeSelect").disabled = running;
     $("configForm")
       .querySelectorAll("input, select, button")
       .forEach((element) => {
@@ -331,16 +376,17 @@
     try {
       const result = await api().poll(state.lineSeq, state.eventSeq);
       if (!result || !result.ok) return;
-      for (const line of result.lines || []) {
-        appendLine(line.text);
-        state.lineSeq = Math.max(state.lineSeq, line.seq);
-      }
-      state.lineSeq = Math.max(state.lineSeq, result.line_seq || 0);
+      // 先处理事件：run_started 可能在清空控制台后再追加本轮日志。
       for (const item of result.events || []) {
         handleEvent(item.record || {});
         state.eventSeq = Math.max(state.eventSeq, item.seq);
       }
       state.eventSeq = Math.max(state.eventSeq, result.event_seq || 0);
+      for (const line of result.lines || []) {
+        appendLine(line.text);
+        state.lineSeq = Math.max(state.lineSeq, line.seq);
+      }
+      state.lineSeq = Math.max(state.lineSeq, result.line_seq || 0);
       updateState(result.state);
       if (
         $("panel-stats").classList.contains("active")
@@ -361,6 +407,11 @@
 
   function handleEvent(record) {
     const event = record.event;
+    if (event === "run_started") {
+      clearStartHint();
+      const ui = (state.baseConfig && state.baseConfig.ui) || {};
+      if (ui.clear_log_on_run) clearLog();
+    }
     if (event === "approval_required") {
       const payload = normalizeApproval({
         id: record.request_id,
@@ -376,6 +427,14 @@
       toast(`启动/运行失败：${record.reason || record.message || "未知"}`, true);
     } else if (event === "runner_exit" && Number(record.code) !== 0) {
       toast(`运行退出（代码 ${record.code}），请查看日志。`, true);
+    } else if (event === "qq_missing") {
+      toast("未检测到 QQ 进程，已暂停等待；请重新登录 QQ。", true);
+    } else if (event === "qq_accessibility_lost") {
+      toast("QQ 未带辅助功能参数，消息树可能不可读；请重启 QQ。", true);
+    } else if (event === "qq_restarted") {
+      toast("QQ 已重新启动，正在重新识别群窗口。");
+    } else if (event === "qq_recovered") {
+      toast("QQ 已恢复连接。");
     } else if (event === "chat_selected" && record.ok === false) {
       toast(
         "切换目标群失败：请确认 QQ 以 --force-renderer-accessibility 启动，且群名正确。",
@@ -441,6 +500,11 @@
     if (state.logLevel === "grab") return cls === "grab" || cls === "ok";
     if (state.logLevel === "auto") return cls === "dim";
     return true;
+  }
+
+  function clearLog() {
+    state.logEntries = [];
+    $("log").innerHTML = "";
   }
 
   function appendLineDom(text) {
@@ -531,6 +595,7 @@
 
     $("startBtn").addEventListener("click", async () => {
       if (!state.baseConfig) return;
+      clearStartHint();
       const config = collectConfig();
       if (!config.app.onboarded) {
         const ready = await maybeOnboard();
@@ -544,6 +609,7 @@
       const env = await refreshEnvironment();
       if (env && env.qq_path) {
         $("qqPath").value = env.qq_path;
+        scheduleConfigSave();
         toast("已检测到 QQ 路径");
       } else {
         toast("未检测到 QQ，请手动选择 QQ.exe 路径", true);
@@ -561,23 +627,8 @@
       }
     });
 
-    $("saveBtn").addEventListener("click", async () => {
-      const config = collectConfig();
-      try {
-        const result = await api().save_config(config);
-        if (!result || !result.ok) {
-          toast((result && result.error) || "保存失败", true);
-          return;
-        }
-        state.baseConfig = config;
-        $("saveHint").textContent = `已保存 ${new Date().toLocaleTimeString()}`;
-        window.setTimeout(() => {
-          $("saveHint").textContent = "";
-        }, 4000);
-      } catch (error) {
-        toast(`保存失败：${error}`, true);
-      }
-    });
+    $("configForm").addEventListener("input", scheduleConfigSave);
+    $("configForm").addEventListener("change", scheduleConfigSave);
 
     $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
@@ -603,10 +654,7 @@
 
     $("refreshStatsBtn").addEventListener("click", () => refreshStats());
 
-    $("clearLogBtn").addEventListener("click", () => {
-      state.logEntries = [];
-      $("log").innerHTML = "";
-    });
+    $("clearLogBtn").addEventListener("click", clearLog);
 
     $("logFilter").addEventListener("input", () => {
       state.logFilter = $("logFilter").value;
@@ -634,13 +682,12 @@
     $("approveBtn").addEventListener("click", () => resolveApproval(true));
     $("rejectBtn").addEventListener("click", () => resolveApproval(false));
 
-    $("quitBtn").addEventListener("click", async () => {
-      try {
-        await api().quit_app();
-      } catch (error) {
-        toast(`退出失败：${error}`, true);
-      }
+    $("quitBtn").addEventListener("click", requestExit);
+    $("exitCancelBtn").addEventListener("click", () => {
+      $("exitModal").classList.add("hidden");
     });
+    $("exitTrayBtn").addEventListener("click", () => finishExit("tray"));
+    $("exitQuitBtn").addEventListener("click", () => finishExit("quit"));
   }
 
   async function refreshEnvironment() {
@@ -724,10 +771,20 @@
     }
   }
 
+  function showStartHint(message) {
+    $("startHint").textContent = message || "";
+  }
+
+  function clearStartHint() {
+    $("startHint").textContent = "";
+  }
+
   async function attemptStart(config, attempt) {
+    if (attempt === 0 && config.ui && config.ui.clear_log_on_run) clearLog();
     try {
       const result = await api().start_run(config);
       if (result && result.ok) {
+        clearStartHint();
         state.baseConfig = config;
         setTab("log");
         return true;
@@ -743,7 +800,9 @@
         if (!answer.ok) return false;
         const restart = await api().restart_qq();
         if (!restart || !restart.ok) {
-          toast((restart && restart.error) || "QQ 重启失败", true);
+          const message = (restart && restart.error) || "QQ 重启失败";
+          showStartHint(message);
+          toast(message, true);
           return false;
         }
         toast("QQ 正在重启，等待就绪…");
@@ -752,28 +811,28 @@
       }
       if (result && result.code === "qq_launching") {
         if (attempt >= 4) {
-          toast("QQ 启动超时，请手动启动 QQ 后重试。", true);
+          const message = "QQ 启动超时，请手动启动 QQ 后重试。";
+          showStartHint(message);
+          toast(message, true);
           return false;
         }
         toast(`QQ 正在启动，等待就绪…（${attempt + 1}/4）`);
         await delay(5000);
         return attemptStart(config, attempt + 1);
       }
-      if (
-        result
-        && ["qq_not_found", "group_windows_not_found", "group_windows_error"].includes(result.code)
-      ) {
-        setTab("config");
-        if (result.code === "qq_not_found") {
-          $("qqPath").focus();
-        } else {
-          refreshGroups();
-        }
+
+      const message = (result && result.error) || "启动失败";
+      showStartHint(message);
+      if (result && result.code === "group_windows_not_found") {
+        // 只刷新群窗口列表，不强制切换页面；当前停留页保持不变。
+        refreshGroups();
       }
-      toast((result && result.error) || "启动失败", true);
+      toast(message, true);
       return false;
     } catch (error) {
-      toast(`启动失败：${error}`, true);
+      const message = `启动失败：${error}`;
+      showStartHint(message);
+      toast(message, true);
       return false;
     }
   }
@@ -807,6 +866,57 @@
     const resolve = state.confirmResolver;
     state.confirmResolver = null;
     if (resolve) resolve({ ok, checked: $("confirmCheck").checked });
+  }
+
+  function requestExit() {
+    const ui = (state.baseConfig && state.baseConfig.ui) || {};
+    if (ui.exit_prompt_enabled === false) {
+      applyExitAction(
+        ui.exit_default_action || "quit",
+        Boolean(ui.exit_close_qq),
+      );
+      return;
+    }
+    $("exitMessage").textContent =
+      ui.exit_prompt_text || "退出 HongBao Hunter？";
+    $("exitCloseQq").checked = Boolean(ui.exit_close_qq);
+    $("exitRemember").checked = false;
+    $("exitModal").classList.remove("hidden");
+  }
+
+  async function finishExit(action) {
+    const closeQq = $("exitCloseQq").checked;
+    const remember = $("exitRemember").checked;
+    $("exitModal").classList.add("hidden");
+    if (remember) {
+      const config = collectConfig();
+      config.ui.exit_prompt_enabled = false;
+      config.ui.exit_default_action = action;
+      config.ui.exit_close_qq = closeQq;
+      try {
+        const result = await api().save_config(config);
+        if (result && result.ok) {
+          state.baseConfig = config;
+        } else {
+          toast((result && result.error) || "退出偏好保存失败", true);
+        }
+      } catch (error) {
+        toast(`退出偏好保存失败：${error}`, true);
+      }
+    }
+    await applyExitAction(action, closeQq);
+  }
+
+  async function applyExitAction(action, closeQq) {
+    try {
+      if (action === "tray") {
+        await api().hide_to_tray();
+      } else {
+        await api().quit_app(Boolean(closeQq));
+      }
+    } catch (error) {
+      toast(`退出失败：${error}`, true);
+    }
   }
 
   function delay(ms) {
@@ -994,8 +1104,15 @@
       async open_data_dir() {
         return { ok: true };
       },
-      async quit_app() {
+      async hide_to_tray() {
+        pushLine("浏览器预览模式：已模拟最小化到托盘。");
         return { ok: true };
+      },
+      async quit_app(closeQq) {
+        pushLine(
+          `浏览器预览模式：已模拟退出${closeQq ? "（同时关闭 QQ）" : ""}。`,
+        );
+        return { ok: true, close_qq: Boolean(closeQq) };
       },
     };
     return { api };
@@ -1058,6 +1175,14 @@
         save_screenshots_on_failure: false,
         retention_days: 14,
         store_message_text: false,
+      },
+      ui: {
+        exit_prompt_enabled: true,
+        exit_prompt_text:
+          "退出 HongBao Hunter？\n\n最小化到托盘后程序仍会继续运行。",
+        exit_default_action: "quit",
+        exit_close_qq: false,
+        clear_log_on_run: false,
       },
     };
   }

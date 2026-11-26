@@ -190,11 +190,13 @@ class RegistryTest(unittest.TestCase):
 class ConfigTest(unittest.TestCase):
     def test_current_config(self) -> None:
         config = load_config(Path(__file__).parents[1] / "config.yaml")
-        self.assertEqual(config.app.mode, "observe")
+        self.assertEqual(config.app.mode, "automatic")
         self.assertEqual(config.session.window_title, "QQ")
         self.assertEqual(config.session.window_mode, "independent_windows")
         self.assertIsNone(config.session.target_chat)
         self.assertEqual(config.policy.allowed_types, [CardType.NORMAL, CardType.LUCKY])
+        self.assertTrue(config.ui.exit_prompt_enabled)
+        self.assertEqual(config.ui.exit_default_action, "quit")
 
     def test_main_mode_requires_target_chat(self) -> None:
         with self.assertRaises(ValidationError):
@@ -206,6 +208,14 @@ class ConfigTest(unittest.TestCase):
         auto = SessionConfig(id="x", window_mode="independent_windows")
         self.assertEqual(auto.window_mode, "independent_windows")
         self.assertIsNone(auto.target_chat)
+
+    def test_ui_defaults(self) -> None:
+        config = Config(session=SessionConfig(window_title="测试群"))
+        self.assertTrue(config.ui.exit_prompt_enabled)
+        self.assertEqual(config.ui.exit_default_action, "quit")
+        self.assertFalse(config.ui.exit_close_qq)
+        self.assertFalse(config.ui.clear_log_on_run)
+        self.assertTrue(config.ui.exit_prompt_text)
 
     def test_only_normal_and_lucky_are_allowed(self) -> None:
         for type_name in ("exclusive", "voice", "password"):

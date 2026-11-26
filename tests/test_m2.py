@@ -6,6 +6,8 @@ import unittest
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.jsonl_log import JsonlLogger
@@ -444,6 +446,58 @@ class StaleElementToleranceTest(unittest.TestCase):
         rows = perception._rows(FakeMessageList())
         self.assertEqual(len(rows), 1)
         self.assertIsInstance(rows[0], RowChild)
+
+
+class QQStatusMonitorTest(unittest.TestCase):
+    def _runner(self, logger: FakeLogger):
+        from qqred.app.coordinator import ObserveRunner
+
+        config = Config(session=SessionConfig(window_title="测试群"))
+        return ObserveRunner(
+            config, FakePerception(), logger, "run"
+        )
+
+    def test_missing_then_restarted(self) -> None:
+        logger = FakeLogger()
+        runner = self._runner(logger)
+        with mock.patch(
+            "qqred.app.coordinator.qq_processes", return_value=[]
+        ), mock.patch(
+            "qqred.app.coordinator.has_accessibility_flag", return_value=False
+        ):
+            runner._last_qq_check = 0
+            reason = runner._check_qq_status()
+        self.assertEqual(reason, "qq_missing")
+        self.assertFalse(runner._qq_online)
+        self.assertIn("qq_missing", [event for event, _ in logger.events])
+
+        with mock.patch(
+            "qqred.app.coordinator.qq_processes",
+            return_value=[SimpleNamespace(pid=123)],
+        ), mock.patch(
+            "qqred.app.coordinator.has_accessibility_flag", return_value=True
+        ):
+            runner._last_qq_check = 0
+            runner._check_qq_status()
+        self.assertTrue(runner._qq_online)
+        self.assertIn("qq_restarted", [event for event, _ in logger.events])
+
+    def test_accessibility_lost_pauses(self) -> None:
+        logger = FakeLogger()
+        runner = self._runner(logger)
+        with mock.patch(
+            "qqred.app.coordinator.qq_processes",
+            return_value=[SimpleNamespace(pid=123)],
+        ), mock.patch(
+            "qqred.app.coordinator.has_accessibility_flag", return_value=False
+        ):
+            runner._last_qq_check = 0
+            reason = runner._check_qq_status()
+        self.assertEqual(reason, "qq_accessibility_lost")
+        self.assertFalse(runner._qq_online)
+        self.assertIn(
+            "qq_accessibility_lost", [event for event, _ in logger.events]
+        )
 
 
 class AutomaticAuditGateTest(unittest.TestCase):

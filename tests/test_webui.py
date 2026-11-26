@@ -108,6 +108,14 @@ class WebuiApiTest(unittest.TestCase):
         self.assertEqual(pending["id"], "req-1")
         self.assertEqual(pending["candidate"]["title"], "恭喜发财")
 
+    def test_qq_missing_event_stops_state(self) -> None:
+        self.api._push_event({"event": "run_started", "mode": "automatic"})
+        self.api._push_event({"event": "qq_missing", "pids": []})
+        self.api._push_event({"event": "runner_exit", "code": 2})
+        state = self.api.poll(0, 0)["state"]
+        self.assertFalse(state["running"])
+        self.assertIn("QQ", state["last_error"])
+
     def test_stats_returns_summary_and_groups(self) -> None:
         data_dir = Path(self.tmp.name) / "data"
         store = AttemptStore(data_dir / "attempts.sqlite3")

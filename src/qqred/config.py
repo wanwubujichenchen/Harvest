@@ -209,6 +209,17 @@ class PrivacyConfig(BaseModel):
         return value
 
 
+class UiConfig(BaseModel):
+    exit_prompt_enabled: bool = True
+    exit_prompt_text: str = (
+        "退出 HongBao Hunter？\n\n"
+        "最小化到托盘后程序仍会继续运行。"
+    )
+    exit_default_action: Literal["tray", "quit"] = "quit"
+    exit_close_qq: bool = False
+    clear_log_on_run: bool = False
+
+
 class Config(BaseModel):
     schema_version: int = 1
     app: AppConfig = Field(default_factory=AppConfig)
@@ -218,6 +229,7 @@ class Config(BaseModel):
     perception: PerceptionConfig = Field(default_factory=PerceptionConfig)
     action: ActionConfig = Field(default_factory=ActionConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
+    ui: UiConfig = Field(default_factory=UiConfig)
 
     @model_validator(mode="after")
     def _schema(self) -> "Config":

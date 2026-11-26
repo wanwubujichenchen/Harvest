@@ -28,6 +28,7 @@ from qqred.adapters.window import (
     show_window,
 )
 from qqred.app.grab import GrabRunner
+from qqred.app.qq import has_accessibility_flag, qq_processes
 from qqred.config import Config
 from qqred.domain.models import Candidate, CardState, CardType, PerceptionError, ScanResult
 from qqred.domain.policy import ActionBudget, is_recent_row, should_skip_self
@@ -118,6 +119,10 @@ class ObserveRunner:
         self._last_no_window_log = 0.0
         self._last_bottom_log_by_hwnd: dict[int, float] = {}
         self._last_summary_by_hwnd: dict[int, float] = {}
+        self._last_qq_check = 0.0
+        self._qq_state: tuple[bool, bool] | None = None
+        self._qq_pids: set[int] = set()
+        self._qq_online = True
         self._filtered_logged: dict[str, tuple[str, datetime]] = {}
         self.grab_runner = grab_runner
         self.action = action
@@ -339,6 +344,55 @@ class ObserveRunner:
             f"visible={report.visible_rows}"
         )
         return False
+
+    def _check_qq_status(self) -> str | None:
+        """每 5 秒检查一次 QQ 状态；不可用时返回原因，由调用方停止运行。"""
+        now = time.monotonic()
+        if now - self._last_qq_check < 5.0:
+            return None
+        self._last_qq_check = now
+        processes = qq_processes()
+        pids = {process.pid for process in processes}
+        accessible = has_accessibility_flag(processes)
+        running = bool(processes)
+        previous = self._qq_state
+        previous_pids = self._qq_pids
+        self._qq_state = (running, accessible)
+        self._qq_pids = pids
+        self._qq_online = running and accessible
+
+        if not running:
+            self.logger.log("qq_missing", pids=[])
+            self._report(
+                "[QQ] 未检测到 QQ 进程，本次运行已停止；请重新登录 QQ 后重新开始。"
+            )
+            return "qq_missing"
+        if not accessible:
+            self.logger.log(
+                "qq_accessibility_lost",
+                pids=sorted(pids),
+            )
+            self._report(
+                "[QQ] QQ 正在运行但未带 --force-renderer-accessibility；"
+                "本次运行已停止，请重启 QQ 后重新开始。"
+            )
+            return "qq_accessibility_lost"
+        if previous is None:
+            self.logger.log(
+                "qq_status",
+                pids=sorted(pids),
+                accessibility=True,
+            )
+            self._report(f"[QQ] QQ 运行中，PID={sorted(pids)}，辅助功能已启用。")
+        elif pids != previous_pids:
+            self.logger.log("qq_restarted", pids=sorted(pids))
+            self._report(
+                f"[QQ] QQ 进程已变化，PID={sorted(pids)}；正在重新识别群窗口。"
+            )
+        elif not previous[0] or not previous[1]:
+            self.logger.log("qq_recovered", pids=sorted(pids))
+            self._report("[QQ] QQ 已恢复，辅助功能正常。")
+        return None
 
     def _refresh_windows(self) -> list[GroupWindow]:
         """检测当前所有独立群窗口；窗口增删时同步日志与 UI。"""
@@ -599,6 +653,11 @@ class ObserveRunner:
                 if self.config.app.mode == "automatic" and self.logger.failed:
                     self._report("[自动] 审计日志不可写，已停止自动动作。")
                     return 1
+                qq_issue = self._check_qq_status()
+                if qq_issue:
+                    self._stop.set()
+                    self.logger.log("run_stopped", reason=qq_issue)
+                    return 2
                 if time.monotonic() < self._focus_hold_until:
                     # 刚把前台还给用户，短时间内不再抢占。
                     self._sleep(self.config.perception.poll_interval_ms / 1000)
@@ -876,6 +935,11 @@ class ObserveRunner:
                 if self.config.app.mode == "automatic" and self.logger.failed:
                     self._report("[自动] 审计日志不可写，已停止自动动作。")
                     return 1
+                qq_issue = self._check_qq_status()
+                if qq_issue:
+                    self._stop.set()
+                    self.logger.log("run_stopped", reason=qq_issue)
+                    return 2
                 if time.monotonic() < self._focus_hold_until:
                     # 刚把前台还给用户，短时间内不再抢占。
                     self._sleep(self.config.perception.poll_interval_ms / 1000)

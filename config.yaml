@@ -1,59 +1,66 @@
 schema_version: 1
-
 app:
-  mode: observe
+  mode: automatic
   start_paused: false
-  data_dir: ./data
-  onboarded: false        # 首次运行向导完成后置为 true
-
+  data_dir: data
+  onboarded: true
 platform:
   adapter: windows_uia
   process_name: QQ.exe
   window_class: Chrome_WidgetWin_1
-  qq_path: ""               # 留空自动检测；设置页可修改 QQ 路径
-  expected_launcher_version: "9.9.33.51802"
-  expected_app_version: "9.9.37-54395"
+  qq_path: ''
+  expected_launcher_version: 9.9.33.51802
+  expected_app_version: 9.9.37-54395
   require_accessibility_flag: true
-
 session:
   id: test-group
-  window_mode: independent_windows  # 自动识别用户拖出的群独立窗口；无需配置群号/群名
-  window_title: "QQ"        # 仅 main 旧模式使用
+  window_title: QQ
+  window_mode: independent_windows
+  target_chat: null
   account_scope: primary
-  self_name: "示例用户"   # 当前账号昵称；确认后用于 skip_self
+  self_name: 示例用户
 policy:
-  allowed_types: [normal, lucky]   # 普通 + 拼手气；语音/专属/口令一律过滤
-  skip_self: false          # M1 用自己发的测试红包观察，生产改 true
+  allowed_types:
+  - normal
+  - lucky
+  skip_self: false
   cooldown_seconds: 3
-  max_actions_per_hour: 0   # 0 表示不限制；冷却和静默时段仍然生效
-  max_actions_per_day: 0    # 0 表示不限制；按滚动 24 小时统计
-  quiet_hours: ["23:30-07:30"]
+  max_actions_per_hour: 0
+  max_actions_per_day: 0
+  quiet_hours:
+  - 23:30-07:30
   candidate_ttl_seconds: 600
   min_confidence: 0.98
-  allow_automatic: true     # M3 实机测试期间临时开启，测试后改回 false
-
+  allow_automatic: true
 perception:
   poll_interval_ms: 200
   visible_only: true
   focus_before_scan: true
   focus_settle_ms: 1200
   pause_on_user_active: true
-  fresh_row_window: 3      # automatic 只处理最后 3 行
-  bottom_tolerance_px: 2   # 滚动条距底部的容差
-
+  fresh_row_window: 3
+  bottom_tolerance_px: 2
 action:
   activate_timeout_ms: 1000
   dialog_timeout_ms: 1500
   result_timeout_ms: 2000
   max_attempts_per_candidate: 1
   respect_user_input_ms: 500
-  scroll_to_bottom: true   # 列表离开底部时向下滚轮回到末尾；不向上翻历史
+  scroll_to_bottom: true
   scroll_notches: 5
-  restore_foreground: true # automatic 抢占前台后，用户恢复操作时归还原窗口
-  focus_hold_seconds: 10   # 归还原窗口后暂停抢前台的时间，避免来回抢焦点
-  auto_focus_idle_ms: 2000 # 用户空闲多久后才抢占前台；避免打字间隙被抢
-
+  restore_foreground: true
+  focus_hold_seconds: 10
+  auto_focus_idle_ms: 2000
 privacy:
   save_screenshots_on_failure: false
   retention_days: 14
   store_message_text: false
+ui:
+  exit_prompt_enabled: true
+  exit_prompt_text: '退出 HongBao Hunter？
+
+
+    最小化到托盘后程序仍会继续运行。'
+  exit_default_action: quit
+  exit_close_qq: true
+  clear_log_on_run: true

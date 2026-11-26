@@ -23,6 +23,7 @@ from qqred.app.qq import (
     find_qq_path,
     launch_qq,
     restart_qq as restart_qq_process,
+    terminate_qq,
 )
 from qqred.config import Config, save_config
 from qqred.domain.models import Candidate
@@ -400,11 +401,30 @@ class DesktopApi:
             return {"ok": False, "error": f"无法打开数据目录: {exc}"}
         return {"ok": True}
 
-    def quit_app(self) -> dict[str, Any]:
-        self._quitting = True
-        if self._on_quit is not None:
-            threading.Thread(target=self._on_quit, daemon=True).start()
+    def hide_to_tray(self) -> dict[str, Any]:
+        window = self._window
+        if window is None:
+            return {"ok": False, "error": "窗口尚未就绪。"}
+        try:
+            window.hide()
+        except Exception as exc:
+            return {"ok": False, "error": f"最小化到托盘失败: {exc}"}
         return {"ok": True}
+
+    def quit_app(self, close_qq: bool = False) -> dict[str, Any]:
+        self._quitting = True
+
+        def _shutdown() -> None:
+            if close_qq:
+                try:
+                    terminate_qq()
+                except Exception:
+                    pass
+            if self._on_quit is not None:
+                self._on_quit()
+
+        threading.Thread(target=_shutdown, daemon=True).start()
+        return {"ok": True, "close_qq": bool(close_qq)}
 
     # ---------- 内部 ----------
 
@@ -527,6 +547,10 @@ class DesktopApi:
         elif event in ("run_finished", "runner_exit"):
             self._state["running"] = False
             self._state["pending_approval"] = None
+        elif event == "qq_missing":
+            self._state["last_error"] = "QQ 已退出，运行已停止"
+        elif event == "qq_accessibility_lost":
+            self._state["last_error"] = "QQ 缺少辅助功能参数，运行已停止"
         elif event == "run_failed":
             self._state["last_error"] = record.get("reason") or record.get("message")
             self._state["running"] = False
