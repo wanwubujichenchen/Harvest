@@ -72,6 +72,27 @@ def screen_size() -> tuple[int, int]:
         return 1280, 800
 
 
+def apply_titlebar_theme(hwnd: int) -> None:
+    """把系统标题栏调成与页面命令栏一致的深色（Windows 11）。"""
+    try:
+        dwmapi = ctypes.windll.dwmapi
+        enabled = ctypes.c_int(1)
+        # 20 是新版属性，19 兼容早期 Windows 10/11 构建。
+        for attribute in (20, 19):
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, attribute, ctypes.byref(enabled), ctypes.sizeof(enabled)
+            )
+        caption = ctypes.c_int(0x00161616)  # COLORREF: 0x00BBGGRR
+        text = ctypes.c_int(0x00EDEDED)
+        border = ctypes.c_int(0x00161616)
+        for attribute, value in ((35, caption), (36, text), (34, border)):
+            dwmapi.DwmSetWindowAttribute(
+                hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)
+            )
+    except Exception:
+        pass
+
+
 class TrayController:
     def __init__(self, api: DesktopApi, window: webview.Window) -> None:
         self.api = api
@@ -170,6 +191,7 @@ class DesktopApp:
         )
         self.api._attach_window(self.window)
         self.window.events.closing += self._on_closing
+        self.window.events.loaded += self._on_loaded
 
         if pystray is not None:
             try:
@@ -188,6 +210,22 @@ class DesktopApp:
         if self.tray is not None:
             self.tray.stop_icon()
         return 0
+
+    def _on_loaded(self, *_args) -> None:
+        self._apply_titlebar_theme()
+        timer = threading.Timer(0.8, self._apply_titlebar_theme)
+        timer.daemon = True
+        timer.start()
+
+    def _apply_titlebar_theme(self) -> None:
+        window = self.window
+        native = getattr(window, "native", None)
+        if native is None:
+            return
+        try:
+            apply_titlebar_theme(int(native.Handle))
+        except Exception:
+            pass
 
     def _launch_qq_for_startup(self) -> None:
         try:

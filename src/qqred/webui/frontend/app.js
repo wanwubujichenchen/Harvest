@@ -30,6 +30,12 @@
     scheduleLoading: false,
     lastPathsAt: 0,
     pathsLoading: false,
+    groupsCache: [],
+    windowStatusCache: {},
+    groupPopoverOpen: false,
+    groupPopoverSig: "",
+    tooltipTimer: null,
+    tooltipTarget: null,
   };
 
   let toastTimer = null;
@@ -520,23 +526,21 @@
     if (!snapshot) return;
     const running = Boolean(snapshot.running);
     const hasError = Boolean(snapshot.last_error);
-    const modeLabel = modeName(snapshot.mode);
 
     $("statusPill").textContent = running ? "运行中" : hasError ? "异常" : "未运行";
     $("statusPill").className = `pill ${running ? "running" : hasError ? "error" : ""}`;
-    $("stateText").textContent = running
-      ? `运行中（${modeLabel}）`
-      : hasError
-        ? "已停止（有错误）"
-        : "未运行";
+    $("stateText").textContent = running ? "运行中" : hasError ? "已停止" : "未运行";
     $("errorText").textContent = snapshot.last_error || "";
-    $("targetText").textContent = snapshot.target || "自动检测";
     $("scanText").textContent = snapshot.scan || "-";
+    $("scanText").dataset.fullName = snapshot.scan || "";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
     renderScheduleCard(snapshot.schedule);
+    renderGroupSummary(snapshot.groups, snapshot.window_status);
     renderGroups(snapshot.groups, snapshot.window_status);
+    updateStateRail(snapshot);
 
     $("startBtn").disabled = running;
+    $("startBtn").textContent = running ? "运行中" : "开始";
     $("stopBtn").disabled = !running;
     $("configForm")
       .querySelectorAll("input, select, button")
@@ -555,6 +559,44 @@
 
   function modeName(mode) {
     return { automatic: "自动领取", observe: "只观察", assist: "人工确认" }[mode] || mode || "-";
+  }
+
+  function groupStatusInfo(item, detail) {
+    if (detail.error) {
+      return { tone: "err", text: `扫描失败：${detail.error}` };
+    }
+    if (detail.at_bottom === false) {
+      return {
+        tone: "warn",
+        text: `未在底部 · 自动模式会跳过（${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"}）`,
+      };
+    }
+    if (detail.at_bottom === true) {
+      return {
+        tone: "ok",
+        text: `已就绪 · ${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"} · ${detail.elapsed_ms ?? "-"}ms`,
+      };
+    }
+    if (detail.rows != null) {
+      return {
+        tone: "warn",
+        text: `底部状态未知 · ${detail.rows} 行，请保持窗口显示最新消息`,
+      };
+    }
+    return {
+      tone: "",
+      text: item.minimized ? "已最小化 · 等待扫描" : "等待扫描",
+    };
+  }
+
+  function groupBriefStatus(item, detail) {
+    if (detail.error) return { tone: "err", text: "扫描失败" };
+    if (detail.at_bottom === false) return { tone: "warn", text: "未在底部" };
+    if (detail.at_bottom === true) {
+      return { tone: "ok", text: `${detail.rows ?? "-"} 行` };
+    }
+    if (detail.rows != null) return { tone: "warn", text: `${detail.rows} 行` };
+    return { tone: "", text: item.minimized ? "已最小化" : "等待扫描" };
   }
 
   function renderGroups(groups, statuses) {
@@ -587,27 +629,119 @@
       const status = document.createElement("span");
       status.className = "group-status";
       const detail = statusMap[item.hwnd] || {};
-      if (detail.error) {
-        status.classList.add("err");
-        status.textContent = `扫描失败：${detail.error}`;
-      } else if (detail.at_bottom === false) {
-        status.classList.add("warn");
-        status.textContent =
-          `未在底部 · 自动模式会跳过（${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"}）`;
-      } else if (detail.at_bottom === true) {
-        status.classList.add("ok");
-        status.textContent =
-          `已就绪 · ${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"} · ${detail.elapsed_ms ?? "-"}ms`;
-      } else if (detail.rows != null) {
-        status.classList.add("warn");
-        status.textContent = `底部状态未知 · ${detail.rows} 行，请保持窗口显示最新消息`;
-      } else {
-        status.textContent = item.minimized ? "已最小化 · 等待扫描" : "等待扫描";
-      }
+      const statusInfo = groupStatusInfo(item, detail);
+      if (statusInfo.tone) status.classList.add(statusInfo.tone);
+      status.textContent = statusInfo.text;
 
       row.append(info, status);
       list.appendChild(row);
     }
+  }
+
+  function renderGroupSummary(groups, statuses) {
+    const items = Array.isArray(groups) ? groups : [];
+    const statusMap = statuses && typeof statuses === "object" ? statuses : {};
+    state.groupsCache = items;
+    state.windowStatusCache = statusMap;
+
+    const button = $("groupSummaryBtn");
+    const value = $("targetText");
+    const tag = $("groupCountTag");
+    if (!button || !value || !tag) return;
+
+    const first = items[0];
+    const label = first
+      ? first.label || first.name || "未命名群"
+      : "未检测到群窗口";
+    value.textContent = label;
+    value.dataset.fullName = first ? first.name || first.label || label : label;
+
+    const multiple = items.length > 1;
+    if (multiple) {
+      tag.textContent = `全部 ${items.length} ▾`;
+      tag.classList.remove("hidden");
+      button.classList.remove("is-static");
+      button.setAttribute("aria-disabled", "false");
+      button.setAttribute("aria-expanded", state.groupPopoverOpen ? "true" : "false");
+    } else {
+      tag.classList.add("hidden");
+      button.classList.add("is-static");
+      button.setAttribute("aria-disabled", "true");
+      button.setAttribute("aria-expanded", "false");
+      if (state.groupPopoverOpen) setGroupPopover(false);
+    }
+
+    if (state.groupPopoverOpen && multiple) {
+      const signature = JSON.stringify({ items, statusMap });
+      if (signature !== state.groupPopoverSig) {
+        state.groupPopoverSig = signature;
+        renderGroupPopover();
+      }
+    }
+  }
+
+  function renderGroupPopover() {
+    const list = $("groupPopoverList");
+    const count = $("groupPopoverCount");
+    if (!list || !count) return;
+    const items = state.groupsCache;
+    count.textContent = String(items.length);
+    list.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.className = "group-empty-row";
+      empty.textContent = "未检测到群窗口";
+      list.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("li");
+      const name = document.createElement("span");
+      name.className = "group-popover-name";
+      name.textContent = item.label || item.name || "未命名群";
+      name.dataset.fullName = item.name || item.label || "";
+      const status = document.createElement("span");
+      const info = groupBriefStatus(
+        item,
+        state.windowStatusCache[item.hwnd] || {},
+      );
+      status.className = `group-popover-status ${info.tone}`.trim();
+      status.textContent = info.text;
+      row.append(name, status);
+      list.appendChild(row);
+    }
+  }
+
+  function setGroupPopover(open) {
+    const allowed = Boolean(open) && state.groupsCache.length > 1;
+    state.groupPopoverOpen = allowed;
+    const popover = $("groupPopover");
+    if (!popover) return;
+    popover.classList.toggle("open", allowed);
+    popover.setAttribute("aria-hidden", allowed ? "false" : "true");
+    $("groupSummaryBtn").setAttribute("aria-expanded", allowed ? "true" : "false");
+    if (allowed) {
+      state.groupPopoverSig = "";
+      renderGroupPopover();
+    }
+  }
+
+  function updateStateRail(snapshot) {
+    const root = document.documentElement;
+    let weights = [44, 34, 22];
+    if (snapshot.last_error) {
+      weights = [58, 20, 22];
+    } else if (snapshot.running) {
+      weights = [22, 56, 22];
+    } else if (
+      snapshot.schedule &&
+      ["waiting", "retry", "blocked"].includes(snapshot.schedule.state)
+    ) {
+      weights = [34, 22, 44];
+    }
+    root.style.setProperty("--rail-1", String(weights[0]));
+    root.style.setProperty("--rail-2", String(weights[1]));
+    root.style.setProperty("--rail-3", String(weights[2]));
   }
 
   function startPolling() {
@@ -848,6 +982,76 @@
     toastTimer = window.setTimeout(() => element.classList.add("hidden"), 4500);
   }
 
+  function bindNameTooltip() {
+    document.addEventListener("pointerover", (event) => {
+      const target = event.target.closest("[data-full-name]");
+      if (!target) return;
+      if (event.relatedTarget && target.contains(event.relatedTarget)) return;
+      if (state.tooltipTarget === target) return;
+      state.tooltipTarget = target;
+      window.clearTimeout(state.tooltipTimer);
+      state.tooltipTimer = window.setTimeout(() => showNameTooltip(target), 480);
+    });
+    document.addEventListener("pointerout", (event) => {
+      const target = event.target.closest("[data-full-name]");
+      if (!target) return;
+      if (event.relatedTarget && target.contains(event.relatedTarget)) return;
+      if (state.tooltipTarget === target) {
+        state.tooltipTarget = null;
+        hideNameTooltip();
+      }
+    });
+    document.addEventListener("focusin", (event) => {
+      const target = event.target.closest("[data-full-name]");
+      if (!target) return;
+      state.tooltipTarget = target;
+      window.clearTimeout(state.tooltipTimer);
+      state.tooltipTimer = window.setTimeout(() => showNameTooltip(target), 300);
+    });
+    document.addEventListener("focusout", () => {
+      state.tooltipTarget = null;
+      hideNameTooltip();
+    });
+    window.addEventListener("scroll", hideNameTooltip, true);
+    window.addEventListener("resize", hideNameTooltip);
+  }
+
+  function showNameTooltip(target) {
+    const text = (target.dataset.fullName || target.textContent || "").trim();
+    if (!text) return;
+    const truncated =
+      target.scrollWidth > target.clientWidth + 1 ||
+      target.scrollHeight > target.clientHeight + 1;
+    const renamed =
+      Boolean(target.dataset.fullName) &&
+      target.dataset.fullName.trim() !== target.textContent.trim();
+    if (!truncated && !renamed) return;
+
+    const tip = $("nameTooltip");
+    if (!tip) return;
+    tip.textContent = text;
+    tip.classList.remove("hidden");
+    const rect = target.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+    let left = rect.left;
+    let top = rect.bottom + 6;
+    if (left + tipRect.width > window.innerWidth - 10) {
+      left = window.innerWidth - tipRect.width - 10;
+    }
+    if (left < 10) left = 10;
+    if (top + tipRect.height > window.innerHeight - 10) {
+      top = rect.top - tipRect.height - 6;
+    }
+    tip.style.left = `${left}px`;
+    tip.style.top = `${Math.max(8, top)}px`;
+  }
+
+  function hideNameTooltip() {
+    window.clearTimeout(state.tooltipTimer);
+    const tip = $("nameTooltip");
+    if (tip) tip.classList.add("hidden");
+  }
+
   function setTab(name) {
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.classList.toggle("active", tab.dataset.tab === name);
@@ -943,6 +1147,29 @@
     });
 
     $("refreshStatsBtn").addEventListener("click", () => refreshStats());
+
+    $("groupSummaryBtn").addEventListener("click", () => {
+      if (state.groupsCache.length > 1) {
+        setGroupPopover(!state.groupPopoverOpen);
+      }
+    });
+    document.addEventListener("click", (event) => {
+      if (!state.groupPopoverOpen) return;
+      if (
+        event.target.closest("#groupPopover") ||
+        event.target.closest("#groupSummaryBtn")
+      ) {
+        return;
+      }
+      setGroupPopover(false);
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.groupPopoverOpen) {
+        setGroupPopover(false);
+        $("groupSummaryBtn").focus();
+      }
+    });
+    bindNameTooltip();
 
     $("clearLogBtn").addEventListener("click", clearLog);
 

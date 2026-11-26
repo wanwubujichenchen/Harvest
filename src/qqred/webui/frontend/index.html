@@ -8,15 +8,23 @@
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="ef ef-contours">
-  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+  <div class="state-rail" id="stateRail" aria-hidden="true"><i></i><i></i><i></i></div>
 
   <header class="app-header">
     <div class="brand">
-      <div class="logo" aria-hidden="true">¥</div>
+      <div class="logo" aria-hidden="true">
+        <svg viewBox="0 0 40 40" role="img" aria-hidden="true">
+          <rect x="0.5" y="0.5" width="39" height="39" fill="#FFFEFA" stroke="#FFB31F" />
+          <path d="M7 11h26v19.5L20 35 7 30.5Z" fill="#161616" />
+          <path d="M7 11l13 9 13-9" fill="none" stroke="#FFB31F" stroke-width="2" />
+          <circle cx="20" cy="25" r="4.6" fill="#FFB31F" />
+          <path d="M18 23.2l2 2.4 2-2.4M20 25.6v2.8M18.2 27.2h3.6" fill="none" stroke="#161616" stroke-width="1.1" />
+          <path d="M3 6h4M6 3v4M37 6h-4M34 3v4M3 34h4M6 37v-4M37 34h-4M34 37v-4" stroke="#FFB31F" stroke-width="1.2" />
+        </svg>
+      </div>
       <div class="brand-copy">
         <span class="ef-eyebrow slash">HONGBAO HUNTER</span>
         <h1>红包猎手</h1>
-        <p>QQ 群红包自动领取 │ 普通 / 拼手气</p>
       </div>
     </div>
     <div class="header-right">
@@ -33,13 +41,23 @@
         <strong id="stateText">未运行</strong>
         <span id="errorText" class="error-text"></span>
       </article>
-      <article class="readout">
+      <article class="readout readout-groups">
         <span class="readout-label"><span class="en">WINDOWS</span>群窗口</span>
-        <strong id="targetText">自动检测</strong>
+        <button id="groupSummaryBtn" class="readout-value group-summary" type="button" aria-expanded="false" aria-controls="groupPopover">
+          <span id="targetText" class="value-text" data-full-name="">自动检测</span>
+          <span id="groupCountTag" class="group-count-tag hidden">全部 0</span>
+        </button>
+        <div id="groupPopover" class="group-popover" aria-hidden="true">
+          <div class="group-popover-head">
+            <span>全部群窗口</span>
+            <span id="groupPopoverCount" class="ef-field">0</span>
+          </div>
+          <ul id="groupPopoverList" class="group-popover-list"></ul>
+        </div>
       </article>
       <article class="readout">
         <span class="readout-label"><span class="en">SCAN</span>最近扫描</span>
-        <strong id="scanText">-</strong>
+        <strong id="scanText" class="readout-value" data-full-name="">-</strong>
       </article>
       <article class="readout readout-amount">
         <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
@@ -52,7 +70,6 @@
     </section>
 
     <section class="toolbar">
-      <span class="mode-field"><span class="readout-label">模式</span><strong>自动领取</strong></span>
       <button id="startBtn" class="ef-btn go" type="button">开始</button>
       <button id="stopBtn" class="ef-btn" type="button" disabled>停止</button>
       <span id="startHint" class="hint err" role="status"></span>
@@ -69,9 +86,17 @@
     <section id="panel-log" class="panel active">
       <div class="panel-toolbar">
         <button id="clearLogBtn" class="ef-btn small" type="button">清空日志</button>
-        <button id="exportLogBtn" class="ef-btn small" type="button">导出可见日志</button>
-        <button id="openDataBtn" class="ef-btn small" type="button">数据目录</button>
-        <input id="logFilter" type="text" placeholder="筛选群名/关键词">
+        <span class="tip-wrap">
+          <button id="exportLogBtn" class="ef-btn small" type="button">导出可见日志</button>
+          <span class="tip-mark" aria-hidden="true">?</span>
+          <span class="tip-text" role="tooltip">导出当前筛选后可见的日志为 TXT；未加载的历史行不会包含。</span>
+        </span>
+        <span class="tip-wrap">
+          <button id="openDataBtn" class="ef-btn small" type="button">数据目录</button>
+          <span class="tip-mark" aria-hidden="true">?</span>
+          <span class="tip-text" role="tooltip">打开数据目录，包含尝试库 attempts.sqlite3 与默认日志目录。</span>
+        </span>
+        <input id="logFilter" type="text" placeholder="日志查询">
         <select id="logLevel">
           <option value="all">全部</option>
           <option value="grab">领取/结果</option>
@@ -352,6 +377,8 @@
       </div>
     </div>
   </div>
+
+  <div id="nameTooltip" class="name-tooltip hidden" role="tooltip"></div>
 
   <div id="toast" class="toast hidden" role="status"></div>
 
