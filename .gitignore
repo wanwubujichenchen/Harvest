@@ -19,3 +19,6 @@ venv/
 .env
 *.log
 *.sqlite3
+
+# IDE / 浏览器预览临时产物
+.trae-html-share-packages/
