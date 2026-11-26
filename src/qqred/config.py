@@ -219,6 +219,21 @@ class UiConfig(BaseModel):
     exit_default_action: Literal["tray", "quit"] = "quit"
     exit_close_qq: bool = False
     clear_log_on_run: bool = False
+    repo_url: str = "https://github.com/wanwubujichenchen/HongBao-Hunter"
+
+    @field_validator("repo_url")
+    @classmethod
+    def _repo_url(cls, value: str) -> str:
+        text = (value or "").strip()
+        if text and not text.startswith(("http://", "https://")):
+            raise ValueError("repo_url 必须以 http:// 或 https:// 开头")
+        return text
+
+
+class LoggingConfig(BaseModel):
+    """运行日志目录；留空表示与数据目录相同。"""
+
+    dir: str = ""
 
 
 class ScheduleConfig(BaseModel):
@@ -271,6 +286,7 @@ class Config(BaseModel):
     action: ActionConfig = Field(default_factory=ActionConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
+    logging: LoggingConfig = Field(default_factory=LoggingConfig)
     schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
     startup: StartupConfig = Field(default_factory=StartupConfig)
 

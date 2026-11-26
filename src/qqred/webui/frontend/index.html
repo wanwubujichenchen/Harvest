@@ -1,77 +1,81 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="zh-CN" data-theme="light" data-ef-accent="amber" data-ef-paper="warm" data-ef-cut="tight" data-ef-ground="plain" data-ef-density="compact" data-ef-motion="calm">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HongBao Hunter · 红包猎手</title>
+  <link rel="stylesheet" href="endfield.css">
   <link rel="stylesheet" href="style.css">
 </head>
-<body>
+<body class="ef ef-contours">
+  <div class="ef-tri" aria-hidden="true"><i></i><i></i><i></i></div>
+
   <header class="app-header">
     <div class="brand">
       <div class="logo" aria-hidden="true">¥</div>
-      <div>
-        <h1>HongBao Hunter · 红包猎手</h1>
-        <p>QQ 群红包自动领取 · 普通 / 拼手气</p>
+      <div class="brand-copy">
+        <span class="ef-eyebrow slash">HONGBAO HUNTER</span>
+        <h1>红包猎手</h1>
+        <p>QQ 群红包自动领取 │ 普通 / 拼手气</p>
       </div>
     </div>
     <div class="header-right">
-      <span id="versionText" class="version">v-</span>
+      <span id="versionText" class="ef-field header-version">v-</span>
       <span id="statusPill" class="pill">未运行</span>
-      <button id="quitBtn" class="btn ghost small" type="button">退出</button>
+      <button id="quitBtn" class="ef-btn small cmd-btn" type="button">退出</button>
     </div>
   </header>
 
   <main>
-    <section class="status-grid">
-      <article class="card status-main">
-        <span class="label">运行状态</span>
+    <section class="status-grid" aria-label="运行概览">
+      <article class="readout status-main">
+        <span class="readout-label"><span class="en">STATE</span>运行状态</span>
         <strong id="stateText">未运行</strong>
         <span id="errorText" class="error-text"></span>
       </article>
-      <article class="card">
-        <span class="label">群窗口</span>
+      <article class="readout">
+        <span class="readout-label"><span class="en">WINDOWS</span>群窗口</span>
         <strong id="targetText">自动检测</strong>
       </article>
-      <article class="card">
-        <span class="label">最近扫描</span>
+      <article class="readout">
+        <span class="readout-label"><span class="en">SCAN</span>最近扫描</span>
         <strong id="scanText">-</strong>
       </article>
-      <article class="card">
-        <span class="label">本次成功</span>
+      <article class="readout readout-amount">
+        <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
         <strong id="statsText">0 次 / 0.00 元</strong>
       </article>
-      <article class="card">
-        <span class="label">定时</span>
+      <article class="readout">
+        <span class="readout-label"><span class="en">SCHEDULE</span>定时</span>
         <strong id="scheduleText">未启用</strong>
       </article>
     </section>
 
     <section class="toolbar">
-      <span class="field-inline"><span>模式</span><strong>自动领取</strong></span>
-      <button id="startBtn" class="btn primary" type="button">开始</button>
-      <button id="stopBtn" class="btn danger" type="button" disabled>停止</button>
+      <span class="mode-field"><span class="readout-label">模式</span><strong>自动领取</strong></span>
+      <button id="startBtn" class="ef-btn go" type="button">开始</button>
+      <button id="stopBtn" class="ef-btn" type="button" disabled>停止</button>
       <span id="startHint" class="hint err" role="status"></span>
-      <span class="toolbar-hint">关闭窗口会隐藏到托盘</span>
+      <span class="toolbar-hint">关闭窗口隐藏到托盘 │ 配置自动保存</span>
     </section>
 
     <nav class="tabs" aria-label="页面切换">
-      <button class="tab active" type="button" data-tab="log">运行日志</button>
-      <button class="tab" type="button" data-tab="stats">统计</button>
-      <button class="tab" type="button" data-tab="config">配置</button>
-      <button class="tab" type="button" data-tab="settings">设置</button>
+      <button class="tab active" type="button" data-tab="log">运行日志<small>LOG</small></button>
+      <button class="tab" type="button" data-tab="stats">统计<small>STATS</small></button>
+      <button class="tab" type="button" data-tab="config">配置<small>CONFIG</small></button>
+      <button class="tab" type="button" data-tab="settings">设置<small>SETTINGS</small></button>
     </nav>
 
     <section id="panel-log" class="panel active">
       <div class="panel-toolbar">
-        <button id="clearLogBtn" class="btn ghost" type="button">清空日志</button>
-        <button id="exportLogBtn" class="btn ghost" type="button">导出可见日志</button>
-        <button id="openDataBtn" class="btn ghost" type="button">打开数据目录</button>
+        <button id="clearLogBtn" class="ef-btn small" type="button">清空日志</button>
+        <button id="exportLogBtn" class="ef-btn small" type="button">导出可见日志</button>
+        <button id="openDataBtn" class="ef-btn small" type="button">数据目录</button>
         <input id="logFilter" type="text" placeholder="筛选群名/关键词">
         <select id="logLevel">
           <option value="all">全部</option>
           <option value="grab">领取/结果</option>
-          <option value="auto">自动/扫描</option>
+          <option value="auto">自动/扫描/定时</option>
           <option value="error">错误</option>
         </select>
         <span id="previewBadge" class="badge hidden">浏览器预览模式</span>
@@ -90,61 +94,61 @@
           <button class="segment active" type="button" data-group="all">所有群</button>
           <button class="segment" type="button" data-group="per_group">每群</button>
         </div>
-        <button id="refreshStatsBtn" class="btn ghost small" type="button">刷新</button>
+        <button id="refreshStatsBtn" class="ef-btn small" type="button">刷新</button>
         <span id="statsHint" class="hint"></span>
       </div>
-      <section class="status-grid">
-        <article class="card">
-          <span class="label">成功次数</span>
+      <section class="stats-deck">
+        <article class="readout">
+          <span class="readout-label"><span class="en">SUCCESS</span>成功次数</span>
           <strong id="statsCount">0</strong>
         </article>
-        <article class="card">
-          <span class="label">领取金额</span>
+        <article class="readout">
+          <span class="readout-label"><span class="en">AMOUNT</span>领取金额</span>
           <strong id="statsAmount">0.00 元</strong>
         </article>
-        <article class="card">
-          <span class="label">尝试次数</span>
+        <article class="readout">
+          <span class="readout-label"><span class="en">ATTEMPTS</span>尝试次数</span>
           <strong id="statsAttempts">0</strong>
         </article>
-        <article class="card">
-          <span class="label">运行</span>
+        <article class="readout">
+          <span class="readout-label"><span class="en">RUN</span>运行</span>
           <strong id="statsRun">-</strong>
         </article>
       </section>
-      <div id="statsTableWrap" class="card hidden">
-        <table class="stats-table">
+      <div id="statsTableWrap" class="table-wrap hidden">
+        <table class="ef-table stats-table">
           <thead>
             <tr>
               <th>群聊</th>
-              <th>成功</th>
-              <th>金额</th>
-              <th>尝试</th>
-              <th>最近</th>
+              <th class="num">成功</th>
+              <th class="num">金额</th>
+              <th class="num">尝试</th>
+              <th class="num">最近</th>
             </tr>
           </thead>
           <tbody id="statsTable"></tbody>
         </table>
       </div>
-      <p id="statsEmpty" class="hint">暂无统计数据。</p>
+      <p id="statsEmpty" class="hint">暂无统计数据。运行一次并领取红包后，这里会出现本次的群明细。</p>
     </section>
 
     <section id="panel-config" class="panel">
-      <form id="configForm" class="config-form" autocomplete="off">
+      <form id="configForm" class="config-form ef-form" autocomplete="off">
         <fieldset class="card">
-          <legend>会话</legend>
+          <legend><span class="legend-en">CONNECTION</span>会话</legend>
           <div class="form-grid">
             <div class="form-row span2">
               <label for="qqPath">QQ 程序路径</label>
               <div class="input-row">
                 <input id="qqPath" type="text" placeholder="留空自动检测，例如 C:\Program Files\Tencent\QQNT\QQ.exe">
-                <button id="detectQqBtn" class="btn ghost" type="button">自动检测</button>
+                <button id="detectQqBtn" class="ef-btn small" type="button">自动检测</button>
               </div>
               <small id="qqEnvHint" class="hint">启动前会检查 QQ 是否带辅助功能参数运行。</small>
             </div>
             <div class="form-row span2">
               <div class="row-between">
                 <span class="field-label">检测到的群窗口</span>
-                <button id="refreshGroupsBtn" class="btn ghost small" type="button">重新检测</button>
+                <button id="refreshGroupsBtn" class="ef-btn small" type="button">重新检测</button>
               </div>
               <ul id="groupWindowList" class="group-list">
                 <li class="group-empty">尚未检测。请在 QQ 中把目标群拖出为独立聊天窗口。</li>
@@ -160,7 +164,7 @@
         </fieldset>
 
         <fieldset class="card">
-          <legend>策略</legend>
+          <legend><span class="legend-en">POLICY</span>策略</legend>
           <div class="form-grid">
             <div class="form-row span2">
               <span class="field-label">红包类型</span>
@@ -181,7 +185,7 @@
         </fieldset>
 
         <fieldset class="card">
-          <legend>感知与动作</legend>
+          <legend><span class="legend-en">SENSING</span>感知与动作</legend>
           <div class="form-grid">
             <label>只处理最后（行）<input id="freshRows" type="number" min="1" max="50" step="1"></label>
             <div class="form-row">
@@ -199,7 +203,7 @@
         </fieldset>
 
         <fieldset class="card">
-          <legend>界面与退出</legend>
+          <legend><span class="legend-en">INTERFACE</span>界面与退出</legend>
           <div class="form-grid">
             <label class="check span2"><input id="clearLogOnRun" type="checkbox"> 每次开始运行时自动清空控制台</label>
             <label class="check span2"><input id="exitPromptEnabled" type="checkbox"> 显示退出确认弹窗</label>
@@ -223,9 +227,9 @@
     </section>
 
     <section id="panel-settings" class="panel">
-      <form id="settingsForm" class="config-form" autocomplete="off">
+      <form id="settingsForm" class="config-form ef-form" autocomplete="off">
         <fieldset class="card">
-          <legend>定时运行</legend>
+          <legend><span class="legend-en">SCHEDULE</span>定时运行</legend>
           <div class="form-grid">
             <label class="check span2"><input id="scheduleEnabled" type="checkbox"> 启用定时运行</label>
             <div class="form-row span2">
@@ -251,9 +255,9 @@
                 <span class="hint">应用退出后，由任务计划在区间开始时静默拉起</span>
               </div>
               <div class="input-row">
-                <button id="registerTaskBtn" class="btn ghost" type="button">注册/更新任务计划</button>
-                <button id="removeTaskBtn" class="btn ghost" type="button">移除任务计划</button>
-                <button id="refreshScheduleBtn" class="btn ghost" type="button">刷新状态</button>
+                <button id="registerTaskBtn" class="ef-btn small" type="button">注册/更新任务计划</button>
+                <button id="removeTaskBtn" class="ef-btn small" type="button">移除任务计划</button>
+                <button id="refreshScheduleBtn" class="ef-btn small" type="button">刷新状态</button>
               </div>
               <small id="scheduleStatusText" class="hint">定时未启用</small>
             </div>
@@ -261,12 +265,36 @@
         </fieldset>
 
         <fieldset class="card">
-          <legend>开机自启</legend>
+          <legend><span class="legend-en">STARTUP</span>开机自启</legend>
           <div class="form-grid">
             <label class="check span2"><input id="startupEnabled" type="checkbox"> 开机自动启动 HongBao Hunter（静默到托盘）</label>
             <label class="check span2"><input id="startupLaunchQq" type="checkbox"> 开机自启时同时拉起 QQ（带辅助功能参数）</label>
             <div class="form-row span2">
               <small id="startupStatusText" class="hint">源码运行不会写入注册表；打包后立即生效。</small>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend><span class="legend-en">LOGS &amp; LINKS</span>日志与入口</legend>
+          <div class="form-grid">
+            <div class="form-row span2">
+              <label for="logDir">运行日志目录</label>
+              <div class="input-row">
+                <input id="logDir" type="text" placeholder="留空则使用数据目录">
+                <button id="chooseLogDirBtn" class="ef-btn small" type="button">选择目录</button>
+                <button id="openLogDirBtn" class="ef-btn small" type="button">打开目录</button>
+              </div>
+              <small id="logDirHint" class="hint">下一次运行生效；不会迁移旧日志。</small>
+            </div>
+            <div class="form-row span2">
+              <label for="repoUrl">仓库地址</label>
+              <div class="input-row">
+                <input id="repoUrl" type="text" placeholder="https://github.com/...">
+                <button id="openRepoBtn" class="ef-btn small" type="button">打开仓库</button>
+                <button id="openIssuesBtn" class="ef-btn small" type="button">联系我们</button>
+              </div>
+              <small class="hint">“联系我们”使用仓库的 Issues 页面；需要浏览器已登录 GitHub。</small>
             </div>
           </div>
         </fieldset>
@@ -290,8 +318,8 @@
       </dl>
       <p class="hint">是否领取这个红包？</p>
       <div class="modal-actions">
-        <button id="rejectBtn" class="btn ghost" type="button">跳过</button>
-        <button id="approveBtn" class="btn primary" type="button">领取</button>
+        <button id="rejectBtn" class="ef-btn" type="button">跳过</button>
+        <button id="approveBtn" class="ef-btn go" type="button">领取</button>
       </div>
     </div>
   </div>
@@ -303,9 +331,9 @@
       <label class="check"><input id="exitCloseQq" type="checkbox"> 退出时同时关闭 QQ</label>
       <label class="check"><input id="exitRemember" type="checkbox"> 以后不再提醒（按本次选择处理）</label>
       <div class="modal-actions">
-        <button id="exitCancelBtn" class="btn ghost" type="button">取消</button>
-        <button id="exitTrayBtn" class="btn ghost" type="button">最小化到托盘</button>
-        <button id="exitQuitBtn" class="btn primary" type="button">退出程序</button>
+        <button id="exitCancelBtn" class="ef-btn" type="button">取消</button>
+        <button id="exitTrayBtn" class="ef-btn" type="button">最小化到托盘</button>
+        <button id="exitQuitBtn" class="ef-btn go" type="button">退出程序</button>
       </div>
     </div>
   </div>
@@ -319,8 +347,8 @@
         <span id="confirmCheckLabel">以后不再提醒</span>
       </label>
       <div class="modal-actions">
-        <button id="confirmCancel" class="btn ghost" type="button">取消</button>
-        <button id="confirmOk" class="btn primary" type="button">确定</button>
+        <button id="confirmCancel" class="ef-btn" type="button">取消</button>
+        <button id="confirmOk" class="ef-btn go" type="button">确定</button>
       </div>
     </div>
   </div>

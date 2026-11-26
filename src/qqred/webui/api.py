@@ -7,6 +7,7 @@ import os
 import sqlite3
 import threading
 import uuid
+import webbrowser
 from collections import deque
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -31,7 +32,7 @@ from qqred.app.qq import (
 from qqred.config import Config, save_config
 from qqred.domain.models import Candidate
 from qqred.domain.schedule import SchedulePlan
-from qqred.webui.paths import resolve_data_dir
+from qqred.webui.paths import resolve_data_dir, resolve_log_dir
 from qqred.webui.scheduler import RunScheduler, window_payload
 from qqred.webui.worker import RunnerThread
 
@@ -141,11 +142,11 @@ class DesktopApi:
         """把定时状态写入当天 events JSONL，便于事后排查。"""
         try:
             config = self.config_snapshot()
-            data_dir = resolve_data_dir(config, self.config_path)
+            log_dir = resolve_log_dir(config, self.config_path)
             today = datetime.now().strftime("%Y%m%d")
             if self._scheduler_logger is None or self._scheduler_log_date != today:
                 self._scheduler_logger = JsonlLogger(
-                    data_dir, "scheduler", config.session.id
+                    log_dir, "scheduler", config.session.id
                 )
                 self._scheduler_log_date = today
             self._scheduler_logger.log(event, **fields)
@@ -279,6 +280,8 @@ class DesktopApi:
                 warnings.append(result.get("error") or "开机自启设置失败")
         if config.schedule != previous.schedule:
             self._sync_task_in_background()
+        if config.logging != previous.logging:
+            self._scheduler_logger = None
         return warnings
 
     def _sync_task_in_background(self) -> None:
@@ -614,6 +617,73 @@ class DesktopApi:
             os.startfile(str(data_dir))  # noqa: S606 - Windows 桌面应用
         except OSError as exc:
             return {"ok": False, "error": f"无法打开数据目录: {exc}"}
+        return {"ok": True}
+
+    def paths_status(self) -> dict[str, Any]:
+        config = self.config_snapshot()
+        data_dir = resolve_data_dir(config, self.config_path)
+        log_dir = resolve_log_dir(config, self.config_path)
+        writable = False
+        error = ""
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            writable = os.access(log_dir, os.W_OK)
+            if not writable:
+                error = "目录不可写，请更换位置或检查权限。"
+        except OSError as exc:
+            error = f"目录不可用: {exc}"
+        return {
+            "ok": True,
+            "config_path": str(self.config_path),
+            "data_dir": str(data_dir),
+            "log_dir": str(log_dir),
+            "log_dir_custom": bool((config.logging.dir or "").strip()),
+            "log_writable": writable,
+            "log_error": error,
+            "repo_url": config.ui.repo_url,
+        }
+
+    def choose_log_dir(self) -> dict[str, Any]:
+        window = self._window
+        if window is None:
+            return {"ok": False, "error": "窗口尚未就绪，无法打开目录选择器。"}
+        try:
+            import webview
+
+            dialog = getattr(webview, "FileDialog", None)
+            folder = dialog.FOLDER if dialog is not None else webview.FOLDER_DIALOG
+            selected = window.create_file_dialog(folder)
+        except Exception as exc:
+            return {"ok": False, "error": f"打开目录选择器失败: {exc}"}
+        if not selected:
+            return {"ok": False, "cancelled": True, "error": "已取消选择。"}
+        path = str(selected[0])
+        config = self.config_snapshot()
+        config.logging.dir = path
+        result = self.save_config(config.model_dump(mode="json"))
+        if not result.get("ok"):
+            return result
+        result["log_dir"] = path
+        return result
+
+    def open_log_dir(self) -> dict[str, Any]:
+        config = self.config_snapshot()
+        log_dir = resolve_log_dir(config, self.config_path)
+        try:
+            log_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(log_dir))  # noqa: S606 - Windows 桌面应用
+        except OSError as exc:
+            return {"ok": False, "error": f"无法打开日志目录: {exc}"}
+        return {"ok": True, "log_dir": str(log_dir)}
+
+    def open_url(self, url: str) -> dict[str, Any]:
+        target = (url or "").strip()
+        if not target.startswith(("http://", "https://")):
+            return {"ok": False, "error": "只允许打开 http/https 链接。"}
+        try:
+            webbrowser.open(target)
+        except Exception as exc:
+            return {"ok": False, "error": f"无法打开链接: {exc}"}
         return {"ok": True}
 
     def hide_to_tray(self) -> dict[str, Any]:

@@ -19,7 +19,7 @@ from qqred.app.coordinator import ObserveRunner
 from qqred.app.grab import GrabRunner
 from qqred.config import Config
 from qqred.domain.models import Candidate, GrabStatus
-from qqred.webui.paths import resolve_data_dir
+from qqred.webui.paths import resolve_data_dir, resolve_log_dir
 
 
 class RunnerThread(threading.Thread):
@@ -82,9 +82,10 @@ class RunnerThread(threading.Thread):
         run_status = "failed"
         try:
             data_dir = resolve_data_dir(self.config, self.config_path)
+            log_dir = resolve_log_dir(self.config, self.config_path)
             run_id = uuid.uuid4().hex[:12]
             logger = JsonlLogger(
-                data_dir,
+                log_dir,
                 run_id,
                 self.config.session.id,
                 sink=self._on_event,

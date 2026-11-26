@@ -64,8 +64,11 @@ ui:
   exit_default_action: quit
   exit_close_qq: true
   clear_log_on_run: true
+  repo_url: https://github.com/wanwubujichenchen/HongBao-Hunter
+logging:
+  dir: ''
 schedule:
-  enabled: false
+  enabled: true
   days:
   - 1
   - 2
@@ -74,8 +77,9 @@ schedule:
   - 5
   - 6
   - 7
-  ranges: []
+  ranges:
+  - 22:40-22:41
   stop_outside: true
 startup:
   enabled: false
-  launch_qq: false
+  launch_qq: true

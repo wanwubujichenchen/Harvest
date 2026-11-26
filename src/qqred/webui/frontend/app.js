@@ -28,6 +28,8 @@
     configSaving: false,
     lastScheduleAt: 0,
     scheduleLoading: false,
+    lastPathsAt: 0,
+    pathsLoading: false,
   };
 
   let toastTimer = null;
@@ -73,6 +75,7 @@
     $("versionText").textContent = `v${boot.version}`;
     fillForm(boot.config);
     updateState(boot.state);
+    refreshPathsStatus();
     if (boot.version === "preview") {
       $("previewBadge").classList.remove("hidden");
       appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
@@ -119,6 +122,8 @@
       const startup = config.startup || {};
       $("startupEnabled").checked = Boolean(startup.enabled);
       $("startupLaunchQq").checked = Boolean(startup.launch_qq);
+      $("logDir").value = (config.logging && config.logging.dir) || "";
+      $("repoUrl").value = (ui.repo_url) || "";
     } finally {
       state.fillingForm = false;
     }
@@ -181,6 +186,12 @@
     config.startup = config.startup || {};
     config.startup.enabled = $("startupEnabled").checked;
     config.startup.launch_qq = $("startupLaunchQq").checked;
+
+    config.logging = config.logging || {};
+    config.logging.dir = $("logDir").value.trim();
+    config.ui.repo_url =
+      $("repoUrl").value.trim() ||
+      "https://github.com/wanwubujichenchen/HongBao-Hunter";
     return config;
   }
 
@@ -215,6 +226,7 @@
         toast(result.warnings[0], true);
       }
       refreshScheduleStatus(false);
+      refreshPathsStatus();
     } catch (error) {
       $("configStatus").textContent = `自动保存失败：${error}`;
       $("configStatus").classList.add("err");
@@ -328,6 +340,94 @@
       text = "启动受阻";
     }
     $("scheduleText").textContent = text;
+  }
+
+  async function refreshPathsStatus() {
+    if (!state.initialized || state.pathsLoading) return;
+    state.pathsLoading = true;
+    try {
+      const data = await api().paths_status();
+      if (!data || !data.ok) {
+        $("logDirHint").textContent =
+          (data && data.error) || "读取目录状态失败";
+        return;
+      }
+      state.pathsData = data;
+      state.lastPathsAt = Date.now();
+      renderPathsStatus(data);
+    } catch (error) {
+      $("logDirHint").textContent = `读取目录状态失败：${error}`;
+    } finally {
+      state.pathsLoading = false;
+    }
+  }
+
+  function renderPathsStatus(data) {
+    if (!data) return;
+    const parts = [];
+    parts.push(`实际路径：${data.log_dir}`);
+    parts.push(data.log_writable ? "可写" : "不可写");
+    if (data.log_dir_custom) parts.push("自定义目录");
+    if (data.log_error) parts.push(data.log_error);
+    $("logDirHint").textContent = parts.join(" │ ");
+    $("dataDirText").textContent = data.data_dir || "-";
+    if (!$("repoUrl").value && data.repo_url) {
+      $("repoUrl").value = data.repo_url;
+    }
+  }
+
+  async function chooseLogDir() {
+    const button = $("chooseLogDirBtn");
+    button.disabled = true;
+    try {
+      await ensureConfigSaved();
+      const result = await api().choose_log_dir();
+      if (result && result.ok) {
+        $("logDir").value = result.log_dir || "";
+        state.baseConfig = state.baseConfig || {};
+        state.baseConfig.logging = state.baseConfig.logging || {};
+        state.baseConfig.logging.dir = result.log_dir || "";
+        if (result.warnings && result.warnings.length) {
+          toast(result.warnings[0], true);
+        }
+        toast("日志目录已更新，下一次运行生效。");
+        refreshPathsStatus();
+      } else if (result && !result.cancelled) {
+        toast((result && result.error) || "选择日志目录失败", true);
+      }
+    } catch (error) {
+      toast(`选择日志目录失败：${error}`, true);
+    } finally {
+      button.disabled = false;
+    }
+  }
+
+  async function openLogDir() {
+    try {
+      const result = await api().open_log_dir();
+      if (!result || !result.ok) {
+        toast((result && result.error) || "无法打开日志目录", true);
+      }
+    } catch (error) {
+      toast(`无法打开日志目录：${error}`, true);
+    }
+  }
+
+  async function openRepo(issues) {
+    const repo = ($("repoUrl").value || "").trim();
+    if (!repo) {
+      toast("请先填写仓库地址", true);
+      return;
+    }
+    const target = issues ? `${repo.replace(/\/+$/, "")}/issues/new` : repo;
+    try {
+      const result = await api().open_url(target);
+      if (!result || !result.ok) {
+        toast((result && result.error) || "无法打开链接", true);
+      }
+    } catch (error) {
+      toast(`无法打开链接：${error}`, true);
+    }
   }
 
   async function refreshStats() {
@@ -546,6 +646,12 @@
       ) {
         refreshScheduleStatus(false);
       }
+      if (
+        $("panel-settings").classList.contains("active")
+        && Date.now() - state.lastPathsAt > 15000
+      ) {
+        refreshPathsStatus();
+      }
       state.lastErrorToast = false;
     } catch (error) {
       if (!state.lastErrorToast) {
@@ -750,7 +856,10 @@
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
     if (name === "stats") refreshStats();
-    if (name === "settings") refreshScheduleStatus(true);
+    if (name === "settings") {
+      refreshScheduleStatus(true);
+      refreshPathsStatus();
+    }
   }
 
   function bindUi() {
@@ -806,6 +915,10 @@
     $("removeTaskBtn").addEventListener("click", () => {
       syncScheduleTask("remove");
     });
+    $("chooseLogDirBtn").addEventListener("click", chooseLogDir);
+    $("openLogDirBtn").addEventListener("click", openLogDir);
+    $("openRepoBtn").addEventListener("click", () => openRepo(false));
+    $("openIssuesBtn").addEventListener("click", () => openRepo(true));
 
     $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
@@ -1207,6 +1320,33 @@
         Object.assign(config, payload);
         return { ok: true, warnings: [] };
       },
+      async paths_status() {
+        const logDir = (config.logging && config.logging.dir) || "./data";
+        return {
+          ok: true,
+          config_path: "preview/config.yaml",
+          data_dir: "./data",
+          log_dir: logDir,
+          log_dir_custom: Boolean(config.logging && config.logging.dir),
+          log_writable: true,
+          log_error: "",
+          repo_url: (config.ui && config.ui.repo_url) || "",
+        };
+      },
+      async choose_log_dir() {
+        config.logging = config.logging || {};
+        config.logging.dir = "D:\\HongBaoHunter\\logs";
+        pushLine("浏览器预览模式：已模拟选择日志目录。");
+        return { ok: true, log_dir: config.logging.dir, warnings: [] };
+      },
+      async open_log_dir() {
+        pushLine("浏览器预览模式：已模拟打开日志目录。");
+        return { ok: true, log_dir: config.logging.dir || "./data" };
+      },
+      async open_url(url) {
+        pushLine(`浏览器预览模式：已模拟打开 ${url}`);
+        return { ok: true };
+      },
       async schedule_status(includeTask) {
         const plan = config.schedule || {};
         const enabled = Boolean(plan.enabled);
@@ -1419,6 +1559,10 @@
         exit_default_action: "quit",
         exit_close_qq: false,
         clear_log_on_run: false,
+        repo_url: "https://github.com/wanwubujichenchen/HongBao-Hunter",
+      },
+      logging: {
+        dir: "",
       },
       schedule: {
         enabled: false,

@@ -37,6 +37,17 @@ def resolve_data_dir(config: Config, config_path: Path) -> Path:
     return (config_path.parent / path).resolve()
 
 
+def resolve_log_dir(config: Config, config_path: Path) -> Path:
+    """运行日志目录；logging.dir 留空时与数据目录相同。"""
+    raw = (config.logging.dir or "").strip()
+    if not raw:
+        return resolve_data_dir(config, config_path)
+    path = Path(raw).expanduser()
+    if not path.is_absolute():
+        path = config_path.parent / path
+    return path.resolve()
+
+
 def frontend_dir() -> Path:
     return Path(__file__).resolve().parent / "frontend"
 
