@@ -1,0 +1,315 @@
+"""WebUI 与 Python 后端之间的桥：配置、群列表、运行控制、事件轮询。"""
+
+from __future__ import annotations
+
+import copy
+import os
+import threading
+import uuid
+from collections import deque
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
+from pathlib import Path
+from typing import Any, Callable
+
+from pydantic import ValidationError
+
+from qqred import __version__
+from qqred.adapters.uia_perception import UiaPerception
+from qqred.config import Config, save_config
+from qqred.domain.models import Candidate
+from qqred.webui.paths import resolve_data_dir
+from qqred.webui.worker import RunnerThread
+
+
+@dataclass
+class ApprovalSlot:
+    request_id: str
+    candidate: Candidate
+    result: bool = False
+    done: threading.Event = field(default_factory=threading.Event)
+
+
+def _candidate_payload(candidate: Candidate) -> dict[str, Any]:
+    return {
+        "card_type": candidate.card_type.value,
+        "state": candidate.state.value,
+        "title": candidate.title,
+        "sender": candidate.sender,
+        "bbox": list(candidate.bbox) if candidate.bbox else None,
+    }
+
+
+class DesktopApi:
+    def __init__(
+        self,
+        config: Config,
+        config_path: Path,
+        on_quit: Callable[[], None] | None = None,
+    ) -> None:
+        self.config_path = Path(config_path)
+        self.config = config
+        self._on_quit = on_quit
+        self._window: Any = None
+        self._lock = threading.RLock()
+        self._worker: RunnerThread | None = None
+        self._pending: ApprovalSlot | None = None
+        self._quitting = False
+        self._line_seq = 0
+        self._event_seq = 0
+        self._lines: deque[dict[str, Any]] = deque(maxlen=2000)
+        self._events: deque[dict[str, Any]] = deque(maxlen=500)
+        self._stats_count = 0
+        self._stats_amount = Decimal("0")
+        self._state: dict[str, Any] = {
+            "running": False,
+            "mode": config.app.mode,
+            "target": self._target(config),
+            "scan": "",
+            "success_count": 0,
+            "amount": "0.00",
+            "last_error": None,
+            "pending_approval": None,
+        }
+
+    def _attach_window(self, window: Any) -> None:
+        self._window = window
+
+    # ---------- JS API ----------
+    def bootstrap(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "ok": True,
+                "version": __version__,
+                "config": self.config.model_dump(mode="json"),
+                "state": copy.deepcopy(self._state),
+                "line_seq": self._line_seq,
+                "event_seq": self._event_seq,
+            }
+
+    def poll(self, line_seq: int = 0, event_seq: int = 0) -> dict[str, Any]:
+        try:
+            line_after = int(line_seq)
+            event_after = int(event_seq)
+        except (TypeError, ValueError):
+            line_after, event_after = 0, 0
+        with self._lock:
+            lines = [item for item in self._lines if item["seq"] > line_after]
+            events = [item for item in self._events if item["seq"] > event_after]
+            return {
+                "ok": True,
+                "line_seq": self._line_seq,
+                "event_seq": self._event_seq,
+                "lines": lines,
+                "events": events,
+                "state": copy.deepcopy(self._state),
+            }
+
+    def save_config(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            config = Config.model_validate(payload)
+        except ValidationError as exc:
+            return {"ok": False, "error": self._validation_text(exc)}
+        if config != self.config:
+            try:
+                save_config(config, self.config_path)
+            except OSError as exc:
+                return {"ok": False, "error": f"保存配置失败: {exc}"}
+        with self._lock:
+            self.config = config
+            self._state["mode"] = config.app.mode
+            self._state["target"] = self._target(config)
+        return {"ok": True}
+
+    def list_chats(self, window_title: str | None = None) -> dict[str, Any]:
+        with self._lock:
+            if self._worker is not None and self._worker.is_alive():
+                return {"ok": False, "error": "运行中不能读取群列表，请先停止。"}
+            config = self.config.model_copy(deep=True)
+        config.session.window_mode = "main"
+        config.session.window_title = (window_title or config.session.window_title or "QQ").strip()
+        if not config.session.target_chat:
+            config.session.target_chat = "__unused__"
+        try:
+            names = UiaPerception(config).list_chats()
+        except Exception as exc:
+            return {"ok": False, "error": f"读取会话列表失败: {exc}"}
+        return {"ok": True, "names": names}
+
+    def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        try:
+            config = Config.model_validate(payload)
+        except ValidationError as exc:
+            return {"ok": False, "error": self._validation_text(exc)}
+        if config.app.mode == "automatic" and not config.policy.allow_automatic:
+            return {
+                "ok": False,
+                "error": "自动模式需要先勾选“允许自动领取（automatic 总开关）”。",
+            }
+        if config != self.config:
+            try:
+                save_config(config, self.config_path)
+            except OSError as exc:
+                return {"ok": False, "error": f"保存配置失败: {exc}"}
+
+        with self._lock:
+            if self._worker is not None and self._worker.is_alive():                return {"ok": False, "error": "已有运行中的实例。"}
+            self.config = config
+            self._stats_count = 0
+            self._stats_amount = Decimal("0")
+            self._state.update(
+                running=True,
+                mode=config.app.mode,
+                target=self._target(config),
+                scan="",
+                success_count=0,
+                amount="0.00",
+                last_error=None,
+                pending_approval=None,
+            )
+            worker = RunnerThread(
+                config,
+                self.config_path,
+                on_line=self._push_line,
+                on_event=self._push_event,
+                approver=self._request_approval,
+            )
+            self._worker = worker
+            worker.start()
+        return {"ok": True}
+
+    def _start_saved(self) -> dict[str, Any]:
+        return self.start_run(self.config.model_dump(mode="json"))
+
+    def stop_run(self) -> dict[str, Any]:
+        with self._lock:
+            worker = self._worker
+            pending = self._pending
+        if pending is not None:
+            pending.result = False
+            pending.done.set()
+        if worker is not None:
+            worker.stop()
+        return {"ok": True}
+
+    def resolve_approval(self, request_id: str, allowed: bool) -> dict[str, Any]:
+        with self._lock:
+            pending = self._pending
+            if pending is None or pending.request_id != request_id:
+                return {"ok": False, "error": "该确认请求已失效。"}
+            pending.result = bool(allowed)
+            pending.done.set()
+        return {"ok": True}
+
+    def open_data_dir(self) -> dict[str, Any]:
+        with self._lock:
+            config = self.config
+        data_dir = resolve_data_dir(config, self.config_path)
+        try:
+            data_dir.mkdir(parents=True, exist_ok=True)
+            os.startfile(str(data_dir))  # noqa: S606 - Windows 桌面应用
+        except OSError as exc:
+            return {"ok": False, "error": f"无法打开数据目录: {exc}"}
+        return {"ok": True}
+
+    def quit_app(self) -> dict[str, Any]:
+        self._quitting = True
+        if self._on_quit is not None:
+            threading.Thread(target=self._on_quit, daemon=True).start()
+        return {"ok": True}
+
+    # ---------- 内部 ----------
+
+    def _request_approval(self, candidate: Candidate) -> bool:
+        if self._quitting:
+            return False
+        slot = ApprovalSlot(request_id=uuid.uuid4().hex, candidate=candidate)
+        payload = _candidate_payload(candidate)
+        with self._lock:
+            self._pending = slot
+            self._state["pending_approval"] = {"id": slot.request_id, "candidate": payload}
+        self._push_event(
+            {
+                "event": "approval_required",
+                "request_id": slot.request_id,
+                "candidate": payload,
+            }
+        )
+        while not slot.done.wait(0.2):
+            if self._quitting:
+                break
+        with self._lock:
+            if self._pending is slot:
+                self._pending = None
+            self._state["pending_approval"] = None
+        return bool(slot.result)
+
+    def _shutdown(self) -> None:
+        self._quitting = True
+        with self._lock:
+            pending = self._pending
+            worker = self._worker
+        if pending is not None:
+            pending.result = False
+            pending.done.set()
+        if worker is not None:
+            worker.stop()
+            worker.join(timeout=5)
+
+    def _push_line(self, text: str) -> None:
+        with self._lock:
+            self._line_seq += 1
+            self._lines.append({"seq": self._line_seq, "text": str(text)[:4000]})
+
+    def _push_event(self, record: dict[str, Any]) -> None:
+        with self._lock:
+            self._event_seq += 1
+            self._events.append({"seq": self._event_seq, "record": record})
+            self._apply_event(record)
+
+    def _apply_event(self, record: dict[str, Any]) -> None:
+        event = record.get("event")
+        if event == "run_started":
+            self._state["running"] = True
+            self._state["mode"] = record.get("mode") or self._state["mode"]
+        elif event == "chat_selected":
+            if record.get("ok"):
+                self._state["target"] = record.get("chat") or self._state["target"]
+        elif event == "scan_summary":
+            self._state["scan"] = (
+                f"{record.get('rows')} 行 / 可见 {record.get('visible_rows')} / "
+                f"候选 {record.get('candidates')} / {record.get('elapsed_ms')}ms"
+            )
+        elif event == "grab_finished" and record.get("status") == "success":
+            self._stats_count += 1
+            raw = record.get("amount")
+            if raw is not None:
+                try:
+                    self._stats_amount += Decimal(str(raw))
+                except (InvalidOperation, ValueError):
+                    pass
+            self._state["success_count"] = self._stats_count
+            self._state["amount"] = f"{self._stats_amount:.2f}"
+        elif event in ("run_finished", "runner_exit"):
+            self._state["running"] = False
+            self._state["pending_approval"] = None
+        elif event == "run_failed":
+            self._state["last_error"] = record.get("reason") or record.get("message")
+            self._state["running"] = False
+        elif event == "approval_required":
+            self._state["pending_approval"] = {
+                "id": record.get("request_id"),
+                "candidate": record.get("candidate"),
+            }
+
+    @staticmethod
+    def _target(config: Config) -> str:
+        return (config.session.target_chat or config.session.window_title or "").strip()
+
+    @staticmethod
+    def _validation_text(exc: ValidationError) -> str:
+        parts = []
+        for error in exc.errors():
+            location = ".".join(str(part) for part in error["loc"])
+            parts.append(f"{location}: {error['msg']}")
+        return "\n".join(parts)

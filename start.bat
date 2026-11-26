@@ -31,7 +31,7 @@ echo   0. 退出
 echo.
 set /p choice=请选择 [0-4]:
 if "%choice%"=="1" (
-  ".venv\Scripts\python.exe" -m qqred.gui.app
+  ".venv\Scripts\python.exe" -m qqred.webui.app
   goto menu
 )
 if "%choice%"=="2" (

@@ -22,7 +22,7 @@ if (-not (Test-Path $venvPython)) {
 
 Write-Host "== 构建 MoneyCliker 便携 exe =="
 Write-Host "镜像源: $Mirror"
-& $venvPython -m pip install -e ".[gui,build]" --index-url $indexUrl --disable-pip-version-check
+& $venvPython -m pip install -e ".[webui,build]" --index-url $indexUrl --disable-pip-version-check
 
 Write-Host "运行 PyInstaller..."
 & $venvPython -m PyInstaller --noconfirm --clean (Join-Path $PSScriptRoot "packaging\money_cliker.spec")

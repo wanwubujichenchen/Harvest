@@ -1,0 +1,226 @@
+"""WebUI 桌面入口：pywebview（WebView2）+ 托盘。"""
+
+from __future__ import annotations
+
+import argparse
+import ctypes
+import sys
+import tempfile
+import threading
+from pathlib import Path
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+import webview
+
+from qqred import __version__
+from qqred.adapters.single_instance import AlreadyRunning, acquire
+from qqred.adapters.window import set_dpi_awareness
+from qqred.config import load_config
+from qqred.webui.api import DesktopApi
+from qqred.webui.icons import app_image, ensure_ico
+from qqred.webui.paths import (
+    default_config_path,
+    ensure_config_file,
+    frontend_index,
+)
+
+try:
+    import pystray
+except Exception:  # pragma: no cover - 托盘不可用时降级为普通窗口
+    pystray = None
+
+
+def message_box(title: str, text: str, *, error: bool = False) -> None:
+    flags = 0x10 if error else 0x40
+    ctypes.windll.user32.MessageBoxW(None, text, title, flags)
+
+
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Money_cliker 图形界面（WebUI）")
+    parser.add_argument(
+        "--config", default=None, help="配置文件路径，默认取程序目录下 config.yaml"
+    )
+    parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
+    parser.add_argument(
+        "--version", action="version", version=f"Money_cliker {__version__}"
+    )
+    return parser.parse_args()
+
+
+def screen_size() -> tuple[int, int]:
+    """返回逻辑像素尺寸；pywebview 会再按 DPI 缩放到物理像素。"""
+    try:
+        user32 = ctypes.windll.user32
+        physical_width = int(user32.GetSystemMetrics(0))
+        physical_height = int(user32.GetSystemMetrics(1))
+        try:
+            scale = user32.GetDpiForSystem() / 96.0
+        except Exception:
+            scale = 1.0
+        if scale <= 0:
+            scale = 1.0
+        return int(physical_width / scale), int(physical_height / scale)
+    except Exception:
+        return 1280, 800
+
+
+class TrayController:
+    def __init__(self, api: DesktopApi, window: webview.Window) -> None:
+        self.api = api
+        self.window = window
+        self._hint_shown = False
+        menu = pystray.Menu(
+            pystray.MenuItem("显示主窗口", self.show, default=True),
+            pystray.MenuItem("开始", self.start),
+            pystray.MenuItem("停止", self.stop),
+            pystray.Menu.SEPARATOR,
+            pystray.MenuItem("退出", self.quit),
+        )
+        self.icon = pystray.Icon(
+            "MoneyCliker",
+            app_image(64),
+            "Money_cliker 红包助手",
+            menu,
+        )
+        threading.Thread(target=self.icon.run, name="qqred-tray", daemon=True).start()
+
+    def show(self, *_args) -> None:
+        try:
+            self.window.show()
+            self.window.restore()
+        except Exception:
+            pass
+
+    def start(self, *_args) -> None:
+        result = self.api._start_saved()
+        if not result.get("ok"):
+            self.notify("启动失败", result.get("error", "未知错误"))
+
+    def stop(self, *_args) -> None:
+        self.api.stop_run()
+
+    def quit(self, *_args) -> None:
+        self.api.quit_app()
+
+    def notify(self, title: str, message: str) -> None:
+        try:
+            self.icon.notify(message, title)
+        except Exception:
+            pass
+
+    def hint_once(self) -> None:
+        if self._hint_shown:
+            return
+        self._hint_shown = True
+        self.notify("Money_cliker", "程序仍在托盘运行；右键托盘图标可退出。")
+
+    def stop_icon(self) -> None:
+        try:
+            self.icon.stop()
+        except Exception:
+            pass
+
+
+class DesktopApp:
+    def __init__(self, config_path: Path) -> None:
+        config = load_config(config_path)
+        self.config_path = config_path
+        self.quitting = False
+        self.api = DesktopApi(config, config_path, on_quit=self.quit)
+        self.window: webview.Window | None = None
+        self.tray: TrayController | None = None
+
+    def run(self, *, debug: bool = False) -> int:
+        index = frontend_index()
+        if not index.is_file():
+            message_box("启动失败", f"前端资源缺失：{index}", error=True)
+            return 2
+
+        width_screen, height_screen = screen_size()
+        width = min(980, max(760, width_screen - 80))
+        height = min(760, max(500, height_screen - 120))
+        x = max(0, (width_screen - width) // 2)
+        y = max(0, (height_screen - height) // 2)
+        icon_path = ensure_ico(Path(tempfile.gettempdir()) / "moneycliker.ico")
+
+        self.window = webview.create_window(
+            "Money_cliker 红包助手",
+            url=index.as_uri(),
+            js_api=self.api,
+            width=width,
+            height=height,
+            x=x,
+            y=y,
+            min_size=(680, 420),
+            background_color="#f4f5f7",
+            text_select=True,
+        )
+        self.api._attach_window(self.window)
+        self.window.events.closing += self._on_closing
+
+        if pystray is not None:
+            try:
+                self.tray = TrayController(self.api, self.window)
+            except Exception:
+                self.tray = None
+
+        webview.start(debug=debug, icon=str(icon_path))
+        self.api._shutdown()
+        if self.tray is not None:
+            self.tray.stop_icon()
+        return 0
+
+    def _on_closing(self) -> bool:
+        if self.quitting or self.tray is None:
+            return True
+        try:
+            self.window.hide()
+        except Exception:
+            return True
+        self.tray.hint_once()
+        return False
+
+    def quit(self) -> None:
+        if self.quitting:
+            return
+        self.quitting = True
+        self.api._shutdown()
+        if self.tray is not None:
+            self.tray.stop_icon()
+        window = self.window
+        if window is not None:
+            try:
+                window.destroy()
+            except Exception:
+                pass
+
+
+def main() -> int:
+    args = parse_args()
+    set_dpi_awareness()
+    try:
+        acquire("MoneyCliker-gui")
+    except AlreadyRunning:
+        message_box("已在运行", "Money_cliker 图形界面已经启动。")
+        return 1
+    except OSError as exc:
+        message_box("启动失败", f"单实例检查失败：{exc}", error=True)
+        return 1
+
+    config_path = (
+        Path(args.config).expanduser().resolve()
+        if args.config
+        else ensure_config_file(default_config_path())
+    )
+    try:
+        app = DesktopApp(config_path)
+    except Exception as exc:
+        message_box("配置错误", f"无法加载配置文件：\n{config_path}\n\n{exc}", error=True)
+        return 2
+    return app.run(debug=args.debug)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -1,5 +1,5 @@
 # -*- mode: python ; coding: utf-8 -*-
-"""PyInstaller 单文件构建：GUI 入口 + 内置默认配置。"""
+"""PyInstaller 单文件构建：WebUI 入口 + 前端资源 + 内置默认配置。"""
 
 from pathlib import Path
 
@@ -9,21 +9,24 @@ project_root = Path(SPECPATH).parent
 src_dir = project_root / "src"
 uia_bin = Path(uiautomation.__file__).parent / "bin"
 uia_dlls = [(str(path), "uiautomation/bin") for path in uia_bin.glob("*.dll")]
+frontend_dir = src_dir / "qqred" / "webui" / "frontend"
 
 a = Analysis(
-    [str(src_dir / "qqred" / "gui" / "app.py")],
+    [str(src_dir / "qqred" / "webui" / "app.py")],
     pathex=[str(src_dir)],
     binaries=uia_dlls,
-    datas=[(str(project_root / "config.yaml"), ".")],
-    hiddenimports=["qqred.gui.main_window", "qqred.gui.worker"],
+    datas=[
+        (str(project_root / "config.yaml"), "."),
+        (str(frontend_dir), "qqred/webui/frontend"),
+    ],
+    hiddenimports=["webview", "webview.platforms.winforms", "pystray._win32"],
     hookspath=[],
     runtime_hooks=[],
     excludes=[
-        "PySide6.QtWebEngineCore",
-        "PySide6.QtWebEngineWidgets",
-        "PySide6.QtPdf",
-        "PySide6.QtQuick",
-        "PySide6.QtQml",
+        "PySide6",
+        "PyQt5",
+        "PyQt6",
+        "tkinter",
     ],
     noarchive=False,
 )

@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "money-cliker"
-version = "2.0.0"
-description = "QQ 群红包自动领取（Windows UIA，支持普通/拼手气，单账号单群）"
+version = "2.1.0"
+description = "QQ 群红包自动领取（Windows WebView2 桌面壳，支持普通/拼手气，单账号单群）"
 requires-python = ">=3.11"
 dependencies = [
     "uiautomation>=2.0.29",
@@ -15,12 +15,12 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-gui = ["PySide6>=6.6"]
+webui = ["pywebview>=5.0", "pystray>=0.19", "Pillow>=10"]
 build = ["pyinstaller>=6.6"]
 
 [project.scripts]
 qqred = "qqred.main:main"
-qqred-gui = "qqred.gui.app:main"
+qqred-gui = "qqred.webui.app:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]

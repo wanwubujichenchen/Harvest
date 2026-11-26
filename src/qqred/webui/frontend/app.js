@@ -1,0 +1,542 @@
+(() => {
+  "use strict";
+
+  const $ = (id) => document.getElementById(id);
+  const state = {
+    baseConfig: null,
+    lineSeq: 0,
+    eventSeq: 0,
+    initialized: false,
+    polling: false,
+    pendingApproval: null,
+    mock: false,
+    pollTimer: null,
+    lastErrorToast: false,
+  };
+
+  let toastTimer = null;
+
+  document.addEventListener("DOMContentLoaded", () => {
+    bindUi();
+    if (window.pywebview && window.pywebview.api) {
+      init();
+    } else {
+      window.addEventListener("pywebviewready", init);
+    }
+    window.setTimeout(() => {
+      if (!state.initialized && !window.pywebview) {
+        enableMock();
+      }
+    }, 900);
+  });
+
+  function api() {
+    return window.pywebview.api;
+  }
+
+  async function init() {
+    if (state.initialized) return;
+    state.initialized = true;
+    try {
+      const boot = await api().bootstrap();
+      applyBootstrap(boot);
+    } catch (error) {
+      toast(`后端连接失败：${error}`, true);
+    }
+    startPolling();
+  }
+
+  function applyBootstrap(boot) {
+    if (!boot || !boot.ok) {
+      toast("后端返回异常", true);
+      return;
+    }
+    state.baseConfig = boot.config;
+    state.lineSeq = boot.line_seq || 0;
+    state.eventSeq = boot.event_seq || 0;
+    $("versionText").textContent = `v${boot.version}`;
+    fillForm(boot.config);
+    updateState(boot.state);
+    if (boot.version === "preview") {
+      $("previewBadge").classList.remove("hidden");
+      appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
+    }
+  }
+
+  function fillForm(config) {
+    const mode = config.app.mode || "observe";
+    if ([...$("modeSelect").options].some((option) => option.value === mode)) {
+      $("modeSelect").value = mode;
+    }
+    $("windowMode").value = config.session.window_mode || "main";
+    $("windowTitle").value = config.session.window_title || "";
+    $("targetChat").value = config.session.target_chat || "";
+    $("selfName").value = config.session.self_name || "";
+    const types = config.policy.allowed_types || [];
+    $("typeNormal").checked = types.includes("normal");
+    $("typeLucky").checked = types.includes("lucky");
+    $("skipSelf").checked = Boolean(config.policy.skip_self);
+    $("cooldown").value = config.policy.cooldown_seconds ?? 3;
+    $("maxHour").value = config.policy.max_actions_per_hour ?? 0;
+    $("maxDay").value = config.policy.max_actions_per_day ?? 0;
+    $("quietHours").value = (config.policy.quiet_hours || []).join(", ");
+    $("allowAutomatic").checked = Boolean(config.policy.allow_automatic);
+    $("freshRows").value = config.perception.fresh_row_window ?? 3;
+    $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
+    $("restoreForeground").checked = Boolean(config.action.restore_foreground);
+    $("dataDirText").textContent = config.app.data_dir || "./data";
+    $("modeSelect").title = "只观察不会自动切换群；自动领取和人工确认会切换到目标群。";
+  }
+
+  function collectConfig() {
+    const config = JSON.parse(JSON.stringify(state.baseConfig || {}));
+    config.app = config.app || {};
+    config.session = config.session || {};
+    config.policy = config.policy || {};
+    config.perception = config.perception || {};
+    config.action = config.action || {};
+
+    config.app.mode = $("modeSelect").value;
+    config.session.window_mode = $("windowMode").value;
+    config.session.window_title = $("windowTitle").value.trim() || "QQ";
+    config.session.target_chat = $("targetChat").value.trim() || null;
+    config.session.self_name = $("selfName").value.trim() || null;
+
+    config.policy.allowed_types = [];
+    if ($("typeNormal").checked) config.policy.allowed_types.push("normal");
+    if ($("typeLucky").checked) config.policy.allowed_types.push("lucky");
+    config.policy.skip_self = $("skipSelf").checked;
+    config.policy.cooldown_seconds = Number($("cooldown").value || 3);
+    config.policy.max_actions_per_hour = Number($("maxHour").value || 0);
+    config.policy.max_actions_per_day = Number($("maxDay").value || 0);
+    config.policy.quiet_hours = $("quietHours").value
+      .split(/[,，;；\s]+/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    config.policy.allow_automatic = $("allowAutomatic").checked;
+
+    config.perception.fresh_row_window = Number($("freshRows").value || 3);
+    config.action.scroll_to_bottom = $("scrollBottom").checked;
+    config.action.restore_foreground = $("restoreForeground").checked;
+    return config;
+  }
+
+  function updateState(snapshot) {
+    if (!snapshot) return;
+    const running = Boolean(snapshot.running);
+    const hasError = Boolean(snapshot.last_error);
+    const modeLabel = modeName(snapshot.mode);
+
+    $("statusPill").textContent = running ? "运行中" : hasError ? "异常" : "未运行";
+    $("statusPill").className = `pill ${running ? "running" : hasError ? "error" : ""}`;
+    $("stateText").textContent = running
+      ? `运行中（${modeLabel}）`
+      : hasError
+        ? "已停止（有错误）"
+        : "未运行";
+    $("errorText").textContent = snapshot.last_error || "";
+    $("targetText").textContent = snapshot.target || "-";
+    $("scanText").textContent = snapshot.scan || "-";
+    $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
+
+    $("startBtn").disabled = running;
+    $("stopBtn").disabled = !running;
+    $("modeSelect").disabled = running;
+    $("configForm")
+      .querySelectorAll("input, select, button")
+      .forEach((element) => {
+        element.disabled = running;
+      });
+
+    const pending = normalizeApproval(snapshot.pending_approval);
+    state.pendingApproval = pending;
+    if (pending) {
+      showApproval(pending);
+    } else if (!$("approvalModal").classList.contains("hidden")) {
+      $("approvalModal").classList.add("hidden");
+    }
+  }
+
+  function modeName(mode) {
+    return { automatic: "自动领取", observe: "只观察", assist: "人工确认" }[mode] || mode || "-";
+  }
+
+  function startPolling() {
+    if (state.pollTimer) return;
+    pollOnce();
+    state.pollTimer = window.setInterval(pollOnce, 350);
+  }
+
+  async function pollOnce() {
+    if (state.polling || !state.initialized) return;
+    state.polling = true;
+    try {
+      const result = await api().poll(state.lineSeq, state.eventSeq);
+      if (!result || !result.ok) return;
+      for (const line of result.lines || []) {
+        appendLine(line.text);
+        state.lineSeq = Math.max(state.lineSeq, line.seq);
+      }
+      state.lineSeq = Math.max(state.lineSeq, result.line_seq || 0);
+      for (const item of result.events || []) {
+        handleEvent(item.record || {});
+        state.eventSeq = Math.max(state.eventSeq, item.seq);
+      }
+      state.eventSeq = Math.max(state.eventSeq, result.event_seq || 0);
+      updateState(result.state);
+      state.lastErrorToast = false;
+    } catch (error) {
+      if (!state.lastErrorToast) {
+        state.lastErrorToast = true;
+        $("logHint").textContent = "后端暂时无响应…";
+      }
+    } finally {
+      state.polling = false;
+    }
+  }
+
+  function handleEvent(record) {
+    const event = record.event;
+    if (event === "approval_required") {
+      const payload = normalizeApproval({
+        id: record.request_id,
+        candidate: record.candidate,
+      });
+      if (payload) showApproval(payload);
+    } else if (event === "grab_finished" && record.status === "success") {
+      toast(`领取成功：${record.amount ?? "-"} 元`);
+    } else if (event === "run_failed") {
+      toast(`启动/运行失败：${record.reason || record.message || "未知"}`, true);
+    } else if (event === "runner_exit" && Number(record.code) !== 0) {
+      toast(`运行退出（代码 ${record.code}），请查看日志。`, true);
+    } else if (event === "chat_selected" && record.ok === false) {
+      toast(
+        "切换目标群失败：请确认 QQ 以 --force-renderer-accessibility 启动，且群名正确。",
+        true,
+      );
+    }
+  }
+
+  function normalizeApproval(payload) {
+    if (!payload || !payload.candidate) return null;
+    return {
+      id: payload.id || payload.request_id,
+      candidate: payload.candidate,
+    };
+  }
+
+  function showApproval(payload) {
+    const candidate = payload.candidate || {};
+    $("approvalType").textContent = candidate.card_type || "-";
+    $("approvalTitleText").textContent = candidate.title || "无标题";
+    $("approvalSender").textContent = candidate.sender || "未知";
+    $("approvalState").textContent = candidate.state || "-";
+    $("approvalModal").dataset.requestId = payload.id || "";
+    $("approvalModal").classList.remove("hidden");
+  }
+
+  async function resolveApproval(allowed) {
+    const requestId = $("approvalModal").dataset.requestId;
+    $("approvalModal").classList.add("hidden");
+    if (!requestId) return;
+    try {
+      const result = await api().resolve_approval(requestId, allowed);
+      if (!result || !result.ok) {
+        toast((result && result.error) || "确认失败", true);
+      }
+    } catch (error) {
+      toast(`确认失败：${error}`, true);
+    }
+  }
+
+  function appendLine(text) {
+    const log = $("log");
+    const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
+    const line = document.createElement("div");
+    line.className = "log-line";
+    if (text.startsWith("[错误]") || text.includes("失败")) line.classList.add("err");
+    else if (text.startsWith("[领取]")) line.classList.add("grab");
+    else if (text.startsWith("[结果]") || text.startsWith("[完成]")) line.classList.add("ok");
+    else if (text.startsWith("[自动]") || text.startsWith("[扫描]")) line.classList.add("dim");
+    line.textContent = text;
+    log.appendChild(line);
+    while (log.childElementCount > 3000) {
+      log.removeChild(log.firstElementChild);
+    }
+    if (nearBottom) log.scrollTop = log.scrollHeight;
+  }
+
+  function toast(message, isError = false) {
+    const element = $("toast");
+    element.textContent = message;
+    element.classList.toggle("error", Boolean(isError));
+    element.classList.remove("hidden");
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => element.classList.add("hidden"), 4500);
+  }
+
+  function setTab(name) {
+    document.querySelectorAll(".tab").forEach((tab) => {
+      tab.classList.toggle("active", tab.dataset.tab === name);
+    });
+    document.querySelectorAll(".panel").forEach((panel) => {
+      panel.classList.toggle("active", panel.id === `panel-${name}`);
+    });
+  }
+
+  function bindUi() {
+    document.querySelectorAll(".tab").forEach((tab) => {
+      tab.addEventListener("click", () => setTab(tab.dataset.tab));
+    });
+
+    $("startBtn").addEventListener("click", async () => {
+      if (!state.baseConfig) return;
+      const config = collectConfig();
+      try {
+        const result = await api().start_run(config);
+        if (!result || !result.ok) {
+          toast((result && result.error) || "启动失败", true);
+          return;
+        }
+        state.baseConfig = config;
+        setTab("log");
+      } catch (error) {
+        toast(`启动失败：${error}`, true);
+      }
+    });
+
+    $("stopBtn").addEventListener("click", async () => {
+      try {
+        await api().stop_run();
+      } catch (error) {
+        toast(`停止失败：${error}`, true);
+      }
+    });
+
+    $("saveBtn").addEventListener("click", async () => {
+      const config = collectConfig();
+      try {
+        const result = await api().save_config(config);
+        if (!result || !result.ok) {
+          toast((result && result.error) || "保存失败", true);
+          return;
+        }
+        state.baseConfig = config;
+        $("saveHint").textContent = `已保存 ${new Date().toLocaleTimeString()}`;
+        window.setTimeout(() => {
+          $("saveHint").textContent = "";
+        }, 4000);
+      } catch (error) {
+        toast(`保存失败：${error}`, true);
+      }
+    });
+
+    $("refreshChatsBtn").addEventListener("click", async () => {
+      const button = $("refreshChatsBtn");
+      button.disabled = true;
+      $("chatHint").textContent = "正在读取 QQ 会话列表…";
+      try {
+        const result = await api().list_chats($("windowTitle").value);
+        if (!result || !result.ok) {
+          toast((result && result.error) || "读取失败", true);
+          $("chatHint").textContent = "读取失败";
+          return;
+        }
+        const datalist = $("chatList");
+        datalist.innerHTML = "";
+        for (const name of result.names || []) {
+          const option = document.createElement("option");
+          option.value = name;
+          datalist.appendChild(option);
+        }
+        $("chatHint").textContent = `已读取 ${result.names.length} 个会话，可从输入框下拉选择。`;
+      } catch (error) {
+        toast(`读取失败：${error}`, true);
+        $("chatHint").textContent = "读取失败";
+      } finally {
+        button.disabled = false;
+      }
+    });
+
+    $("clearLogBtn").addEventListener("click", () => {
+      $("log").innerHTML = "";
+    });
+
+    $("openDataBtn").addEventListener("click", async () => {
+      try {
+        const result = await api().open_data_dir();
+        if (!result || !result.ok) {
+          toast((result && result.error) || "无法打开数据目录", true);
+        }
+      } catch (error) {
+        toast(`无法打开数据目录：${error}`, true);
+      }
+    });
+
+    $("approveBtn").addEventListener("click", () => resolveApproval(true));
+    $("rejectBtn").addEventListener("click", () => resolveApproval(false));
+
+    $("quitBtn").addEventListener("click", async () => {
+      try {
+        await api().quit_app();
+      } catch (error) {
+        toast(`退出失败：${error}`, true);
+      }
+    });
+  }
+
+  // ---------- 浏览器预览（没有 pywebview 时） ----------
+
+  function enableMock() {
+    if (state.initialized) return;
+    state.mock = true;
+    state.initialized = true;
+    const mock = createMockApi();
+    window.pywebview = { api: mock.api };
+    mock.api.bootstrap().then(applyBootstrap);
+    startPolling();
+  }
+
+  function createMockApi() {
+    const config = sampleConfig();
+    const runtime = {
+      running: false,
+      lineSeq: 0,
+      eventSeq: 0,
+      lines: [],
+      events: [],
+      pending: null,
+    };
+
+    function pushLine(text) {
+      runtime.lineSeq += 1;
+      runtime.lines.push({ seq: runtime.lineSeq, text });
+    }
+
+    function snapshot() {
+      return {
+        running: runtime.running,
+        mode: config.app.mode,
+        target: config.session.target_chat || config.session.window_title || "",
+        scan: runtime.running ? "预览模式：无真实扫描" : "",
+        success_count: 0,
+        amount: "0.00",
+        last_error: null,
+        pending_approval: runtime.pending,
+      };
+    }
+
+    const api = {
+      async bootstrap() {
+        return {
+          ok: true,
+          version: "preview",
+          config,
+          state: snapshot(),
+          line_seq: runtime.lineSeq,
+          event_seq: runtime.eventSeq,
+        };
+      },
+      async poll(lineSeq, eventSeq) {
+        return {
+          ok: true,
+          line_seq: runtime.lineSeq,
+          event_seq: runtime.eventSeq,
+          lines: runtime.lines.filter((item) => item.seq > lineSeq),
+          events: runtime.events.filter((item) => item.seq > eventSeq),
+          state: snapshot(),
+        };
+      },
+      async save_config(payload) {
+        Object.assign(config, payload);
+        return { ok: true };
+      },
+      async list_chats() {
+        return { ok: true, names: ["示例群", "测试群", "26HDU计算机硕士年级群"] };
+      },
+      async start_run(payload) {
+        Object.assign(config, payload);
+        runtime.running = true;
+        pushLine("浏览器预览模式：已模拟启动，不会连接 QQ。");
+        pushLine(`运行: mode=${config.app.mode}`);
+        return { ok: true };
+      },
+      async stop_run() {
+        runtime.running = false;
+        pushLine("浏览器预览模式：已停止。");
+        return { ok: true };
+      },
+      async resolve_approval() {
+        runtime.pending = null;
+        return { ok: true };
+      },
+      async open_data_dir() {
+        return { ok: true };
+      },
+      async quit_app() {
+        return { ok: true };
+      },
+    };
+    return { api };
+  }
+
+  function sampleConfig() {
+    return {
+      schema_version: 1,
+      app: { mode: "automatic", start_paused: false, data_dir: "./data" },
+      platform: {
+        adapter: "windows_uia",
+        process_name: "QQ.exe",
+        window_class: "Chrome_WidgetWin_1",
+        expected_launcher_version: "9.9.33.51802",
+        expected_app_version: "9.9.37-54395",
+        require_accessibility_flag: true,
+      },
+      session: {
+        id: "test-group",
+        window_title: "QQ",
+        window_mode: "main",
+        target_chat: "示例群",
+        account_scope: "primary",
+        self_name: "示例用户",
+      },
+      policy: {
+        allowed_types: ["normal", "lucky"],
+        skip_self: false,
+        cooldown_seconds: 3,
+        max_actions_per_hour: 0,
+        max_actions_per_day: 0,
+        quiet_hours: ["23:30-07:30"],
+        candidate_ttl_seconds: 600,
+        min_confidence: 0.98,
+        allow_automatic: true,
+      },
+      perception: {
+        poll_interval_ms: 200,
+        visible_only: true,
+        focus_before_scan: true,
+        focus_settle_ms: 1200,
+        pause_on_user_active: true,
+        fresh_row_window: 3,
+        bottom_tolerance_px: 2,
+      },
+      action: {
+        activate_timeout_ms: 1000,
+        dialog_timeout_ms: 1500,
+        result_timeout_ms: 2000,
+        max_attempts_per_candidate: 1,
+        respect_user_input_ms: 500,
+        scroll_to_bottom: true,
+        scroll_notches: 5,
+        restore_foreground: true,
+        focus_hold_seconds: 10,
+        auto_focus_idle_ms: 2000,
+      },
+      privacy: {
+        save_screenshots_on_failure: false,
+        retention_days: 14,
+        store_message_text: false,
+      },
+    };
+  }
+})();

@@ -1,0 +1,173 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Money_cliker 红包助手</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header class="app-header">
+    <div class="brand">
+      <div class="logo" aria-hidden="true">¥</div>
+      <div>
+        <h1>Money_cliker 红包助手</h1>
+        <p>QQ 群红包自动领取 · 普通 / 拼手气</p>
+      </div>
+    </div>
+    <div class="header-right">
+      <span id="versionText" class="version">v-</span>
+      <span id="statusPill" class="pill">未运行</span>
+      <button id="quitBtn" class="btn ghost small" type="button">退出</button>
+    </div>
+  </header>
+
+  <main>
+    <section class="status-grid">
+      <article class="card status-main">
+        <span class="label">运行状态</span>
+        <strong id="stateText">未运行</strong>
+        <span id="errorText" class="error-text"></span>
+      </article>
+      <article class="card">
+        <span class="label">目标群</span>
+        <strong id="targetText">-</strong>
+      </article>
+      <article class="card">
+        <span class="label">最近扫描</span>
+        <strong id="scanText">-</strong>
+      </article>
+      <article class="card">
+        <span class="label">本次成功</span>
+        <strong id="statsText">0 次 / 0.00 元</strong>
+      </article>
+    </section>
+
+    <section class="toolbar">
+      <label class="field-inline">
+        <span>模式</span>
+        <select id="modeSelect">
+          <option value="automatic">自动领取</option>
+          <option value="observe">只观察</option>
+          <option value="assist">人工确认</option>
+        </select>
+      </label>
+      <button id="startBtn" class="btn primary" type="button">开始</button>
+      <button id="stopBtn" class="btn danger" type="button" disabled>停止</button>
+      <span class="toolbar-hint">关闭窗口会隐藏到托盘</span>
+    </section>
+
+    <nav class="tabs" aria-label="页面切换">
+      <button class="tab active" type="button" data-tab="log">运行日志</button>
+      <button class="tab" type="button" data-tab="config">配置</button>
+    </nav>
+
+    <section id="panel-log" class="panel active">
+      <div class="panel-toolbar">
+        <button id="clearLogBtn" class="btn ghost" type="button">清空日志</button>
+        <button id="openDataBtn" class="btn ghost" type="button">打开数据目录</button>
+        <span id="previewBadge" class="badge hidden">浏览器预览模式</span>
+        <span id="logHint" class="toolbar-hint"></span>
+      </div>
+      <div id="log" class="log" role="log" aria-live="polite"></div>
+    </section>
+
+    <section id="panel-config" class="panel">
+      <form id="configForm" class="config-form" autocomplete="off">
+        <fieldset class="card">
+          <legend>会话</legend>
+          <div class="form-grid">
+            <label>窗口模式
+              <select id="windowMode">
+                <option value="main">主窗口（推荐）</option>
+                <option value="independent">独立群窗口</option>
+              </select>
+            </label>
+            <label>窗口标题
+              <input id="windowTitle" type="text" placeholder="主窗口填 QQ；独立窗口填群窗口标题">
+            </label>
+            <div class="form-row span2">
+              <label for="targetChat">目标群</label>
+              <div class="input-row">
+                <input id="targetChat" list="chatList" type="text" placeholder="选择或输入群名">
+                <button id="refreshChatsBtn" class="btn ghost" type="button">读取群列表</button>
+              </div>
+              <datalist id="chatList"></datalist>
+              <small id="chatHint" class="hint">主窗口模式必填；启动时自动切换到该群。</small>
+            </div>
+            <label>我的昵称
+              <input id="selfName" type="text" placeholder="当前 QQ 昵称，用于跳过自己发的红包">
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend>策略</legend>
+          <div class="form-grid">
+            <div class="form-row span2">
+              <span class="field-label">红包类型</span>
+              <div class="check-row">
+                <label class="check"><input id="typeNormal" type="checkbox"> 普通红包</label>
+                <label class="check"><input id="typeLucky" type="checkbox"> 拼手气红包</label>
+                <span class="hint">语音 / 专属 / 口令始终过滤</span>
+              </div>
+            </div>
+            <label class="check span2"><input id="skipSelf" type="checkbox"> 跳过自己发的红包</label>
+            <label>领取冷却（秒）<input id="cooldown" type="number" min="1" max="3600" step="1"></label>
+            <label>每小时上限<input id="maxHour" type="number" min="0" max="10000" step="1"><small class="hint">0 表示不限</small></label>
+            <label>每日上限<input id="maxDay" type="number" min="0" max="10000" step="1"><small class="hint">0 表示不限</small></label>
+            <label>静默时段
+              <input id="quietHours" type="text" placeholder="例如 23:30-07:30；多个用逗号分隔">
+            </label>
+            <label class="check span2"><input id="allowAutomatic" type="checkbox"> 允许自动领取（automatic 总开关）</label>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend>感知与动作</legend>
+          <div class="form-grid">
+            <label>只处理最后（行）<input id="freshRows" type="number" min="1" max="50" step="1"></label>
+            <div class="form-row">
+              <span class="field-label">动作选项</span>
+              <div class="check-row column">
+                <label class="check"><input id="scrollBottom" type="checkbox"> 列表离开底部时向下滚回末尾</label>
+                <label class="check"><input id="restoreForeground" type="checkbox"> 领取后归还原前台窗口</label>
+              </div>
+            </div>
+            <div class="form-row span2">
+              <span class="field-label">数据目录</span>
+              <code id="dataDirText" class="path">-</code>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <button id="saveBtn" class="btn primary" type="button">保存配置</button>
+          <span id="saveHint" class="hint"></span>
+        </div>
+      </form>
+    </section>
+  </main>
+
+  <div id="approvalModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="approvalTitle">
+    <div class="modal-card">
+      <h2 id="approvalTitle">发现红包</h2>
+      <dl class="approval-meta">
+        <dt>类型</dt><dd id="approvalType">-</dd>
+        <dt>标题</dt><dd id="approvalTitleText">-</dd>
+        <dt>发送者</dt><dd id="approvalSender">-</dd>
+        <dt>状态</dt><dd id="approvalState">-</dd>
+      </dl>
+      <p class="hint">是否领取这个红包？</p>
+      <div class="modal-actions">
+        <button id="rejectBtn" class="btn ghost" type="button">跳过</button>
+        <button id="approveBtn" class="btn primary" type="button">领取</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

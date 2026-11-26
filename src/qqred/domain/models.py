@@ -1,4 +1,4 @@
-"""领域模型：不依赖 UIA、PySide6 或 Win32 类型。"""
+"""领域模型：不依赖 UIA、UI/WebView 或 Win32 类型。"""
 
 from __future__ import annotations
 

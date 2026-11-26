@@ -2,7 +2,7 @@
 
 QQ 群红包自动领取工具。Windows UIA 感知、卡片 `Invoke` 领取、结果弹窗回读与审计；支持普通与拼手气红包，语音/专属/口令一律过滤。单账号、单群、只处理可视列表底部的最新红包。
 
-当前版本：**v2.0.0（GUI + CLI）**。托盘 + 主窗口、配置表单、群列表自动发现、运行日志与便携 exe。
+当前版本：**v2.1.0（WebUI + CLI）**。WebView2 桌面壳、托盘、配置表单、群列表自动发现、运行日志与便携 exe。
 
 ## 环境要求
 
@@ -10,14 +10,15 @@ QQ 群红包自动领取工具。Windows UIA 感知、卡片 `Invoke` 领取、�
 - Python 3.11+。
 - QQ NT 需以 `--force-renderer-accessibility` 启动，否则 UIA 树没有消息行。
 - 默认使用主窗口模式（`window_mode: main`），无需拖出独立群窗口；独立窗口模式仍保留。
+- GUI 依赖 WebView2 Runtime；Windows 11 已内置，Windows 10 如缺失需安装 Microsoft Edge WebView2 Runtime。
 
 ## 安装
 
 ```powershell
-pip install -e ".[gui]"
+pip install -e ".[webui]"
 ```
 
-不安装也可以直接运行 CLI：`python src\qqred\main.py`；GUI：`python src\qqred\gui\app.py`。
+不安装也可以直接运行 CLI：`python src\qqred\main.py`；GUI：`python src\qqred\webui\app.py`。
 
 ### 一键安装 / 启动（Windows）
 
@@ -30,10 +31,11 @@ pip install -e ".[gui]"
 ```powershell
 qqred-gui
 # 或
-python -m qqred.gui.app
+python -m qqred.webui.app
 ```
 
-- 主窗口包含运行状态、开始/停止、运行日志与配置页；关闭窗口会隐藏到托盘，右键托盘图标可开始/停止/退出。
+- 前端为本地 HTML/CSS/JS，由 pywebview + WebView2 套壳；关闭窗口会隐藏到托盘，右键托盘图标或界面“退出”可结束程序。
+- 主窗口包含运行状态、开始/停止、运行日志与配置页；配置读写与运行控制通过本地 JS API 完成。
 - “读取群列表”会从 QQ 主窗口的会话列表读取群名，选择后保存即可，无需手动拖出独立群窗口。
 - 模式：自动领取、只观察、人工确认（候选弹出确认框）。
 - 首次运行会在程序目录生成/读取 `config.yaml`；GUI 保存配置会重写该文件（注释不保留）。
@@ -113,6 +115,7 @@ qqred --mode automatic
 - **v1.1**：主窗口模式、向下回到底部、自动抢前台/归还、setup 脚本（已完成）。
 - **v1.2**：拼手气红包支持（已完成）。
 - **v2.0**：托盘 + 主窗口 GUI、配置表单与群列表发现、日志/状态、便携 exe（已完成）。
+- **v2.1**：前端切换为 Web（本地 HTML/CSS/JS）+ pywebview/WebView2 桌面壳，移除 PySide6（已完成）。
 
 ## 测试
 

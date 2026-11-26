@@ -1,4 +1,4 @@
-"""GUI 路径：源码运行取项目根目录，打包后取 exe 所在目录。"""
+"""WebUI 路径：源码运行取项目根目录，打包后取 exe 所在目录。"""
 
 from __future__ import annotations
 
@@ -35,3 +35,11 @@ def resolve_data_dir(config: Config, config_path: Path) -> Path:
     if path.is_absolute():
         return path
     return (config_path.parent / path).resolve()
+
+
+def frontend_dir() -> Path:
+    return Path(__file__).resolve().parent / "frontend"
+
+
+def frontend_index() -> Path:
+    return frontend_dir() / "index.html"

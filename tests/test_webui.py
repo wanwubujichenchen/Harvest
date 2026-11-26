@@ -1,0 +1,86 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+
+from qqred import __version__
+from qqred.config import Config, SessionConfig, load_config, save_config
+from qqred.webui.api import DesktopApi
+
+
+class WebuiApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.tmp.name) / "config.yaml"
+        self.config = Config(
+            session=SessionConfig(
+                window_title="QQ",
+                window_mode="main",
+                target_chat="示例群",
+            )
+        )
+        save_config(self.config, self.config_path)
+        self.api = DesktopApi(self.config, self.config_path)
+
+    def tearDown(self) -> None:
+        self.api._shutdown()
+        self.tmp.cleanup()
+
+    def test_bootstrap(self) -> None:
+        boot = self.api.bootstrap()
+        self.assertTrue(boot["ok"])
+        self.assertEqual(boot["version"], __version__)
+        self.assertEqual(boot["config"]["session"]["target_chat"], "示例群")
+        self.assertFalse(boot["state"]["running"])
+
+    def test_save_config_updates_state(self) -> None:
+        payload = self.config.model_dump(mode="json")
+        payload["session"]["target_chat"] = "另一个群"
+        payload["policy"]["quiet_hours"] = ["22:00-23:00"]
+        result = self.api.save_config(payload)
+        self.assertTrue(result["ok"])
+        self.assertEqual(self.api.poll(0, 0)["state"]["target"], "另一个群")
+        loaded = load_config(self.config_path)
+        self.assertEqual(loaded.session.target_chat, "另一个群")
+        self.assertEqual(loaded.policy.quiet_hours, ["22:00-23:00"])
+
+    def test_invalid_config_is_rejected(self) -> None:
+        payload = self.config.model_dump(mode="json")
+        payload["policy"]["allowed_types"] = []
+        result = self.api.save_config(payload)
+        self.assertFalse(result["ok"])
+        self.assertIn("allowed_types", result["error"])
+
+    def test_poll_returns_lines_events_and_state(self) -> None:
+        self.api._push_line("hello")
+        self.api._push_event({"event": "scan_summary", "rows": 3, "visible_rows": 2, "candidates": 1, "elapsed_ms": 12.5})
+        result = self.api.poll(0, 0)
+        self.assertEqual(result["lines"][0]["text"], "hello")
+        self.assertEqual(result["events"][0]["record"]["event"], "scan_summary")
+        self.assertIn("3 行", result["state"]["scan"])
+
+        again = self.api.poll(result["line_seq"], result["event_seq"])
+        self.assertEqual(again["lines"], [])
+        self.assertEqual(again["events"], [])
+
+    def test_approval_event_sets_pending_state(self) -> None:
+        self.api._push_event(
+            {
+                "event": "approval_required",
+                "request_id": "req-1",
+                "candidate": {
+                    "card_type": "normal",
+                    "state": "unopened",
+                    "title": "恭喜发财",
+                    "sender": "tester",
+                },
+            }
+        )
+        pending = self.api.poll(0, 0)["state"]["pending_approval"]
+        self.assertEqual(pending["id"], "req-1")
+        self.assertEqual(pending["candidate"]["title"], "恭喜发财")
+
+
+if __name__ == "__main__":
+    unittest.main()
