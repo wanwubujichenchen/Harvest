@@ -10,6 +10,7 @@ import yaml
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from qqred.domain.models import CardType
+from qqred.domain.schedule import normalize_days, parse_range
 
 
 class AppConfig(BaseModel):
@@ -220,6 +221,46 @@ class UiConfig(BaseModel):
     clear_log_on_run: bool = False
 
 
+class ScheduleConfig(BaseModel):
+    """定时运行：周 1-7 + 多个时间段；跨天区间按开始日归属。"""
+
+    enabled: bool = False
+    days: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6, 7])
+    ranges: list[str] = Field(default_factory=list)
+    stop_outside: bool = True
+
+    @field_validator("days")
+    @classmethod
+    def _valid_days(cls, value: list[int]) -> list[int]:
+        try:
+            return normalize_days(value)
+        except ValueError as exc:
+            raise ValueError(str(exc)) from exc
+
+    @field_validator("ranges")
+    @classmethod
+    def _valid_ranges(cls, value: list[str]) -> list[str]:
+        result = []
+        for item in value:
+            text = (item or "").strip()
+            if not text:
+                continue
+            try:
+                parse_range(text)
+            except ValueError as exc:
+                raise ValueError(str(exc)) from exc
+            if text not in result:
+                result.append(text)
+        return result
+
+
+class StartupConfig(BaseModel):
+    """开机自启：写入 HKCU Run；可选同时拉起 QQ。"""
+
+    enabled: bool = False
+    launch_qq: bool = False
+
+
 class Config(BaseModel):
     schema_version: int = 1
     app: AppConfig = Field(default_factory=AppConfig)
@@ -230,6 +271,8 @@ class Config(BaseModel):
     action: ActionConfig = Field(default_factory=ActionConfig)
     privacy: PrivacyConfig = Field(default_factory=PrivacyConfig)
     ui: UiConfig = Field(default_factory=UiConfig)
+    schedule: ScheduleConfig = Field(default_factory=ScheduleConfig)
+    startup: StartupConfig = Field(default_factory=StartupConfig)
 
     @model_validator(mode="after")
     def _schema(self) -> "Config":

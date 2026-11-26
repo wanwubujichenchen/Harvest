@@ -41,6 +41,10 @@
         <span class="label">本次成功</span>
         <strong id="statsText">0 次 / 0.00 元</strong>
       </article>
+      <article class="card">
+        <span class="label">定时</span>
+        <strong id="scheduleText">未启用</strong>
+      </article>
     </section>
 
     <section class="toolbar">
@@ -55,6 +59,7 @@
       <button class="tab active" type="button" data-tab="log">运行日志</button>
       <button class="tab" type="button" data-tab="stats">统计</button>
       <button class="tab" type="button" data-tab="config">配置</button>
+      <button class="tab" type="button" data-tab="settings">设置</button>
     </nav>
 
     <section id="panel-log" class="panel active">
@@ -213,6 +218,61 @@
 
         <div class="form-actions">
           <span id="configStatus" class="hint">配置修改后自动保存</span>
+        </div>
+      </form>
+    </section>
+
+    <section id="panel-settings" class="panel">
+      <form id="settingsForm" class="config-form" autocomplete="off">
+        <fieldset class="card">
+          <legend>定时运行</legend>
+          <div class="form-grid">
+            <label class="check span2"><input id="scheduleEnabled" type="checkbox"> 启用定时运行</label>
+            <div class="form-row span2">
+              <span class="field-label">重复日</span>
+              <div class="check-row" id="scheduleDays">
+                <label class="check"><input id="day1" type="checkbox"> 周一</label>
+                <label class="check"><input id="day2" type="checkbox"> 周二</label>
+                <label class="check"><input id="day3" type="checkbox"> 周三</label>
+                <label class="check"><input id="day4" type="checkbox"> 周四</label>
+                <label class="check"><input id="day5" type="checkbox"> 周五</label>
+                <label class="check"><input id="day6" type="checkbox"> 周六</label>
+                <label class="check"><input id="day7" type="checkbox"> 周日</label>
+              </div>
+            </div>
+            <label class="span2">时间段（每行一个，可跨天）
+              <textarea id="scheduleRanges" rows="3" placeholder="12:00-13:00&#10;19:30-21:00"></textarea>
+              <small class="hint">格式 HH:MM-HH:MM；跨天示例 23:30-07:30，区间按开始日归属。</small>
+            </label>
+            <label class="check span2"><input id="scheduleStopOutside" type="checkbox"> 时间段结束后停止由定时启动的运行</label>
+            <div class="form-row span2">
+              <div class="row-between">
+                <span class="field-label">Windows 任务计划</span>
+                <span class="hint">应用退出后，由任务计划在区间开始时静默拉起</span>
+              </div>
+              <div class="input-row">
+                <button id="registerTaskBtn" class="btn ghost" type="button">注册/更新任务计划</button>
+                <button id="removeTaskBtn" class="btn ghost" type="button">移除任务计划</button>
+                <button id="refreshScheduleBtn" class="btn ghost" type="button">刷新状态</button>
+              </div>
+              <small id="scheduleStatusText" class="hint">定时未启用</small>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend>开机自启</legend>
+          <div class="form-grid">
+            <label class="check span2"><input id="startupEnabled" type="checkbox"> 开机自动启动 HongBao Hunter（静默到托盘）</label>
+            <label class="check span2"><input id="startupLaunchQq" type="checkbox"> 开机自启时同时拉起 QQ（带辅助功能参数）</label>
+            <div class="form-row span2">
+              <small id="startupStatusText" class="hint">源码运行不会写入注册表；打包后立即生效。</small>
+            </div>
+          </div>
+        </fieldset>
+
+        <div class="form-actions">
+          <span id="settingsStatus" class="hint">设置修改后自动保存</span>
         </div>
       </form>
     </section>

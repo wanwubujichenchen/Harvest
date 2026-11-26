@@ -17,6 +17,7 @@ import webview
 from qqred import __version__
 from qqred.adapters.single_instance import AlreadyRunning, acquire
 from qqred.adapters.window import set_dpi_awareness
+from qqred.app.qq import environment_status as qq_environment_status, launch_qq
 from qqred.config import load_config
 from qqred.webui.api import DesktopApi
 from qqred.webui.icons import app_image, ensure_ico
@@ -43,6 +44,11 @@ def parse_args() -> argparse.Namespace:
         "--config", default=None, help="配置文件路径，默认取程序目录下 config.yaml"
     )
     parser.add_argument("--debug", action="store_true", help="开启 WebView 调试")
+    parser.add_argument(
+        "--autostart",
+        action="store_true",
+        help="由开机自启或任务计划拉起：静默启动到托盘并执行定时计划",
+    )
     parser.add_argument(
         "--version", action="version", version=f"HongBao Hunter {__version__}"
     )
@@ -124,9 +130,10 @@ class TrayController:
 
 
 class DesktopApp:
-    def __init__(self, config_path: Path) -> None:
+    def __init__(self, config_path: Path, *, autostart: bool = False) -> None:
         config = load_config(config_path)
         self.config_path = config_path
+        self.autostart = autostart
         self.quitting = False
         self.api = DesktopApi(config, config_path, on_quit=self.quit)
         self.window: webview.Window | None = None
@@ -144,6 +151,9 @@ class DesktopApp:
         x = max(0, (width_screen - width) // 2)
         y = max(0, (height_screen - height) // 2)
         icon_path = ensure_ico(Path(tempfile.gettempdir()) / "moneycliker.ico")
+        # 开机自启/任务计划拉起时隐藏主窗口；托盘不可用时仍显示窗口，
+        # 避免出现无法唤出的隐藏进程。
+        hidden = self.autostart and pystray is not None
 
         self.window = webview.create_window(
             "HongBao Hunter · 红包猎手",
@@ -156,6 +166,7 @@ class DesktopApp:
             min_size=(680, 420),
             background_color="#f4f5f7",
             text_select=True,
+            hidden=hidden,
         )
         self.api._attach_window(self.window)
         self.window.events.closing += self._on_closing
@@ -166,11 +177,46 @@ class DesktopApp:
             except Exception:
                 self.tray = None
 
+        self.api.start_scheduler()
+        if self.autostart and self.api.config.startup.launch_qq:
+            threading.Thread(
+                target=self._launch_qq_for_startup, name="qqred-qq-chain", daemon=True
+            ).start()
+
         webview.start(debug=debug, icon=str(icon_path))
         self.api._shutdown()
         if self.tray is not None:
             self.tray.stop_icon()
         return 0
+
+    def _launch_qq_for_startup(self) -> None:
+        try:
+            status = qq_environment_status(self.api.config.platform.qq_path)
+            if status["running"]:
+                self.api.scheduler_report("[启动] QQ 已在运行，无需连锁启动。")
+                return
+            path = status["path"]
+            if not path:
+                self.api.scheduler_log_event(
+                    "qq_chain_launch_failed", reason="qq_not_found"
+                )
+                self.api.scheduler_report(
+                    "[启动] 已启用 QQ 连锁启动，但未找到 QQ.exe；请在配置页设置路径。"
+                )
+                return
+            if launch_qq(path):
+                self.api.scheduler_log_event("qq_chain_launch", ok=True)
+                self.api.scheduler_report("[启动] 已按开机自启连锁启动 QQ。")
+            else:
+                self.api.scheduler_log_event(
+                    "qq_chain_launch_failed", reason="launch_failed"
+                )
+                self.api.scheduler_report("[启动] QQ 连锁启动失败，请手动启动。")
+        except Exception as exc:
+            self.api.scheduler_log_event(
+                "qq_chain_launch_failed", reason="exception", message=str(exc)
+            )
+            self.api.scheduler_report(f"[启动] QQ 连锁启动异常: {exc}")
 
     def _on_closing(self) -> bool:
         if self.quitting or self.tray is None:
@@ -203,6 +249,9 @@ def main() -> int:
     try:
         acquire("MoneyCliker-gui")
     except AlreadyRunning:
+        if args.autostart:
+            # 已有一个实例在运行，任务计划/开机自启不需要再弹窗。
+            return 0
         message_box("已在运行", "HongBao Hunter 图形界面已经启动。")
         return 1
     except OSError as exc:
@@ -215,7 +264,7 @@ def main() -> int:
         else ensure_config_file(default_config_path())
     )
     try:
-        app = DesktopApp(config_path)
+        app = DesktopApp(config_path, autostart=args.autostart)
     except Exception as exc:
         message_box("配置错误", f"无法加载配置文件：\n{config_path}\n\n{exc}", error=True)
         return 2

@@ -9,6 +9,7 @@ import threading
 import uuid
 from collections import deque
 from dataclasses import dataclass, field
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, Callable
@@ -16,7 +17,9 @@ from typing import Any, Callable
 from pydantic import ValidationError
 
 from qqred import __version__
+from qqred.adapters import windows_tasks
 from qqred.adapters.attempt_store import AttemptStore
+from qqred.adapters.jsonl_log import JsonlLogger
 from qqred.adapters.uia_windows import detect_group_windows
 from qqred.app.qq import (
     environment_status as qq_environment_status,
@@ -27,7 +30,9 @@ from qqred.app.qq import (
 )
 from qqred.config import Config, save_config
 from qqred.domain.models import Candidate
+from qqred.domain.schedule import SchedulePlan
 from qqred.webui.paths import resolve_data_dir
+from qqred.webui.scheduler import RunScheduler, window_payload
 from qqred.webui.worker import RunnerThread
 
 
@@ -71,6 +76,11 @@ class DesktopApi:
         self._events: deque[dict[str, Any]] = deque(maxlen=500)
         self._stats_count = 0
         self._stats_amount = Decimal("0")
+        self._scheduler: RunScheduler | None = None
+        self._scheduler_logger: JsonlLogger | None = None
+        self._scheduler_log_date = ""
+        self._task_registered: bool | None = None
+        self._task_sync_lock = threading.Lock()
         self._state: dict[str, Any] = {
             "running": False,
             "mode": config.app.mode,
@@ -88,6 +98,80 @@ class DesktopApi:
     def _attach_window(self, window: Any) -> None:
         self._window = window
 
+    def _state_snapshot(self) -> dict[str, Any]:
+        state = copy.deepcopy(self._state)
+        scheduler = self._scheduler
+        if scheduler is not None:
+            state["schedule"] = scheduler.snapshot()
+        else:
+            state["schedule"] = {
+                "enabled": False,
+                "state": "disabled",
+                "active": False,
+                "window": None,
+                "next": None,
+                "message": "调度线程未启动",
+                "auto_started": False,
+                "updated_at": None,
+            }
+        return state
+
+    def config_snapshot(self) -> Config:
+        with self._lock:
+            return self.config.model_copy(deep=True)
+
+    def runner_running(self) -> bool:
+        with self._lock:
+            worker = self._worker
+            return bool(worker is not None and worker.is_alive())
+
+    def scheduler_start_run(self, config: Config) -> dict[str, Any]:
+        return self.start_run(config.model_dump(mode="json"))
+
+    def scheduler_stop_run(self) -> None:
+        self.stop_run()
+
+    def scheduler_report(self, text: str) -> None:
+        self._push_line(text)
+
+    def scheduler_event(self, record: dict[str, Any]) -> None:
+        self._push_event(record)
+
+    def scheduler_log_event(self, event: str, **fields: Any) -> None:
+        """把定时状态写入当天 events JSONL，便于事后排查。"""
+        try:
+            config = self.config_snapshot()
+            data_dir = resolve_data_dir(config, self.config_path)
+            today = datetime.now().strftime("%Y%m%d")
+            if self._scheduler_logger is None or self._scheduler_log_date != today:
+                self._scheduler_logger = JsonlLogger(
+                    data_dir, "scheduler", config.session.id
+                )
+                self._scheduler_log_date = today
+            self._scheduler_logger.log(event, **fields)
+        except Exception:
+            pass
+
+    def start_scheduler(self) -> None:
+        with self._lock:
+            if self._scheduler is not None:
+                return
+            scheduler = RunScheduler(self)
+            self._scheduler = scheduler
+        scheduler.start()
+        if self.config_snapshot().schedule.enabled:
+            self._push_line("[定时] 调度线程已启动，等待计划时间段。")
+
+    def stop_scheduler(self) -> None:
+        with self._lock:
+            scheduler = self._scheduler
+            self._scheduler = None
+        if scheduler is None:
+            return
+        scheduler.stop()
+        if scheduler.is_alive():
+            scheduler.join(timeout=1.5)
+
     # ---------- JS API ----------
     def bootstrap(self) -> dict[str, Any]:
         with self._lock:
@@ -95,7 +179,7 @@ class DesktopApi:
                 "ok": True,
                 "version": __version__,
                 "config": self.config.model_dump(mode="json"),
-                "state": copy.deepcopy(self._state),
+                "state": self._state_snapshot(),
                 "line_seq": self._line_seq,
                 "event_seq": self._event_seq,
             }
@@ -115,7 +199,7 @@ class DesktopApi:
                 "event_seq": self._event_seq,
                 "lines": lines,
                 "events": events,
-                "state": copy.deepcopy(self._state),
+                "state": self._state_snapshot(),
             }
 
     def stats(self, scope: str = "current") -> dict[str, Any]:
@@ -159,7 +243,10 @@ class DesktopApi:
             config = Config.model_validate(payload)
         except ValidationError as exc:
             return {"ok": False, "error": self._validation_text(exc)}
-        if config != self.config:
+        with self._lock:
+            previous = self.config
+            changed = config != previous
+        if changed:
             try:
                 save_config(config, self.config_path)
             except OSError as exc:
@@ -175,7 +262,133 @@ class DesktopApi:
                 )
             else:
                 self._state["target"] = self._target(config)
-        return {"ok": True}
+        warnings = self._apply_side_effects(previous, config) if changed else []
+        return {"ok": True, "warnings": warnings}
+
+    def _apply_side_effects(self, previous: Config, config: Config) -> list[str]:
+        warnings: list[str] = []
+        if config.startup.enabled != previous.startup.enabled:
+            result = windows_tasks.set_autostart(config.startup.enabled)
+            if result.get("ok"):
+                self._push_line(
+                    "[启动] 已启用开机自启（HKCU Run）。"
+                    if config.startup.enabled
+                    else "[启动] 已关闭开机自启。"
+                )
+            else:
+                warnings.append(result.get("error") or "开机自启设置失败")
+        if config.schedule != previous.schedule:
+            self._sync_task_in_background()
+        return warnings
+
+    def _sync_task_in_background(self) -> None:
+        if not windows_tasks.is_packaged():
+            return
+        threading.Thread(
+            target=self._sync_task_worker, name="qqred-task-sync", daemon=True
+        ).start()
+
+    def _sync_task_worker(self) -> None:
+        if not self._task_sync_lock.acquire(blocking=False):
+            return
+        try:
+            config = self.config_snapshot()
+            exists = windows_tasks.schedule_task_exists()
+            self._task_registered = exists
+            if config.schedule.enabled and config.schedule.ranges and config.schedule.days:
+                if not exists:
+                    return
+                result = windows_tasks.register_schedule_task(
+                    config.schedule.days, config.schedule.ranges
+                )
+            elif exists:
+                result = windows_tasks.remove_schedule_task()
+            else:
+                return
+            if result.get("ok"):
+                self._push_line(f"[定时] {result.get('message') or '任务计划已同步'}")
+            else:
+                message = result.get("error") or "任务计划同步失败"
+                self._push_line(f"[定时] {message}")
+                self._push_event({"event": "schedule_task_error", "message": message})
+        except Exception as exc:
+            self._push_line(f"[定时] 任务计划同步异常: {exc}")
+        finally:
+            self._task_sync_lock.release()
+
+    def schedule_status(self, include_task: bool = False) -> dict[str, Any]:
+        config = self.config_snapshot()
+        schedule = config.schedule
+        now = datetime.now()
+        plan: SchedulePlan | None = None
+        if schedule.ranges:
+            try:
+                plan = SchedulePlan(schedule.days, schedule.ranges)
+            except ValueError:
+                plan = None
+        active = plan.active_window(now) if plan and schedule.enabled else None
+        upcoming = plan.next_window(now) if plan and schedule.enabled else None
+        scheduler = self._scheduler
+        if scheduler is not None:
+            runtime = scheduler.snapshot()
+        else:
+            runtime = {
+                "enabled": schedule.enabled,
+                "state": "disabled" if not schedule.enabled else "waiting",
+                "active": bool(active),
+                "window": window_payload(active),
+                "next": window_payload(upcoming),
+                "message": "定时未启用"
+                if not schedule.enabled
+                else "调度线程未启动（请重新打开程序）",
+                "auto_started": False,
+                "updated_at": now.isoformat(timespec="seconds"),
+            }
+        task: dict[str, Any] = {
+            "name": windows_tasks.TASK_NAME,
+            "registered": self._task_registered,
+            "checked": False,
+        }
+        if include_task:
+            registered = windows_tasks.schedule_task_exists()
+            self._task_registered = registered
+            task = {"name": windows_tasks.TASK_NAME, "registered": registered, "checked": True}
+        return {
+            "ok": True,
+            "packaged": windows_tasks.is_packaged(),
+            "scheduler": runtime,
+            "plan": {
+                "days": schedule.days,
+                "ranges": schedule.ranges,
+                "description": plan.describe() if plan else "未设置",
+                "stop_outside": schedule.stop_outside,
+                "active": window_payload(active),
+                "next": window_payload(upcoming),
+            },
+            "startup": {
+                "enabled": config.startup.enabled,
+                "launch_qq": config.startup.launch_qq,
+                "registered": windows_tasks.autostart_enabled(),
+            },
+            "task": task,
+        }
+
+    def sync_schedule_task(self, action: str) -> dict[str, Any]:
+        if action == "register":
+            config = self.config_snapshot()
+            result = windows_tasks.register_schedule_task(
+                config.schedule.days, config.schedule.ranges
+            )
+        elif action == "remove":
+            result = windows_tasks.remove_schedule_task()
+        else:
+            return {"ok": False, "error": "action 只能是 register 或 remove"}
+        if result.get("ok"):
+            self._task_registered = action == "register"
+        self._push_line(
+            f"[定时] {result.get('message') or result.get('error') or action}"
+        )
+        return result
 
     def detect_windows(self) -> dict[str, Any]:
         """检测用户拖出的独立群窗口；只读，不产生输入。"""
@@ -278,6 +491,8 @@ class DesktopApi:
         return {"ok": True, "message": "QQ 已带辅助功能参数重启。"}
 
     def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
+        if self._quitting:
+            return {"ok": False, "error": "程序正在退出，无法启动。"}
         try:
             config = Config.model_validate(payload)
         except ValidationError as exc:
@@ -454,6 +669,7 @@ class DesktopApi:
 
     def _shutdown(self) -> None:
         self._quitting = True
+        self.stop_scheduler()
         with self._lock:
             pending = self._pending
             worker = self._worker
@@ -551,6 +767,10 @@ class DesktopApi:
             self._state["last_error"] = "QQ 已退出，运行已停止"
         elif event == "qq_accessibility_lost":
             self._state["last_error"] = "QQ 缺少辅助功能参数，运行已停止"
+        elif event == "schedule_blocked":
+            self._state["last_error"] = record.get("message") or "定时启动失败"
+        elif event == "schedule_started":
+            self._state["last_error"] = None
         elif event == "run_failed":
             self._state["last_error"] = record.get("reason") or record.get("message")
             self._state["running"] = False

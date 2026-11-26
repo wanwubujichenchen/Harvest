@@ -1,0 +1,302 @@
+from __future__ import annotations
+
+import tempfile
+import unittest
+from datetime import date, datetime
+from pathlib import Path
+
+from pydantic import ValidationError
+
+from qqred.adapters.windows_tasks import build_task_xml
+from qqred.config import Config, ScheduleConfig, SessionConfig
+from qqred.domain.schedule import SchedulePlan, parse_range
+from qqred.webui.api import DesktopApi
+from qqred.webui.scheduler import RunScheduler
+
+
+class SchedulePlanTest(unittest.TestCase):
+    MONDAY = date(2026, 11, 23)
+
+    def test_parse_range_rejects_invalid(self) -> None:
+        for text in ("12:00", "24:00-01:00", "12:61-13:00", "12:00-12:00", ""):
+            with self.assertRaises(ValueError, msg=text):
+                parse_range(text)
+        cross = parse_range("23:30-07:30")
+        self.assertTrue(cross.cross_midnight)
+        self.assertEqual(cross.end_at(self.MONDAY).day, 24)
+
+    def test_active_window_inside_day(self) -> None:
+        plan = SchedulePlan([1], ["12:00-13:00", "19:30-21:00"])
+        self.assertIsNotNone(plan.active_window(datetime(2026, 11, 23, 12, 30)))
+        self.assertIsNotNone(plan.active_window(datetime(2026, 11, 23, 20, 0)))
+        self.assertIsNone(plan.active_window(datetime(2026, 11, 23, 14, 0)))
+        self.assertIsNone(plan.active_window(datetime(2026, 11, 24, 12, 30)))
+
+    def test_cross_midnight_belongs_to_start_day(self) -> None:
+        plan = SchedulePlan([1], ["23:30-07:30"])
+        self.assertIsNotNone(plan.active_window(datetime(2026, 11, 23, 23, 45)))
+        # 周二凌晨仍属于周一开始的区间。
+        self.assertIsNotNone(plan.active_window(datetime(2026, 11, 24, 6, 0)))
+        self.assertIsNone(plan.active_window(datetime(2026, 11, 24, 8, 0)))
+        # 周二 23:45 不属于计划（周二未勾选）。
+        self.assertIsNone(plan.active_window(datetime(2026, 11, 24, 23, 45)))
+
+    def test_overlapping_ranges(self) -> None:
+        plan = SchedulePlan([1], ["12:00-14:00", "13:00-15:00"])
+        self.assertIsNotNone(plan.active_window(datetime(2026, 11, 23, 13, 30)))
+
+    def test_next_window(self) -> None:
+        plan = SchedulePlan([3], ["12:00-13:00"])
+        following = plan.next_window(datetime(2026, 11, 23, 14, 0))
+        self.assertIsNotNone(following)
+        assert following is not None
+        self.assertEqual(following.start, datetime(2026, 11, 25, 12, 0))
+        self.assertEqual(plan.next_window(datetime(2026, 11, 23, 10, 0)).start,
+                         datetime(2026, 11, 25, 12, 0))
+
+    def test_describe(self) -> None:
+        plan = SchedulePlan([1, 2, 3, 4, 5], ["12:00-13:00"])
+        self.assertEqual(plan.describe(), "工作日 · 12:00-13:00")
+
+
+class ScheduleConfigTest(unittest.TestCase):
+    def test_normalizes_days_and_ranges(self) -> None:
+        config = ScheduleConfig(
+            days=[5, 1, 5], ranges=[" 12:00-13:00 ", "12:00-13:00", ""]
+        )
+        self.assertEqual(config.days, [1, 5])
+        self.assertEqual(config.ranges, ["12:00-13:00"])
+
+    def test_rejects_invalid_range(self) -> None:
+        with self.assertRaises(ValidationError):
+            ScheduleConfig(ranges=["25:00-26:00"])
+        with self.assertRaises(ValidationError):
+            ScheduleConfig(ranges=["12:00-13:0"])
+
+    def test_rejects_invalid_day(self) -> None:
+        with self.assertRaises(ValidationError):
+            ScheduleConfig(days=[0, 1])
+        with self.assertRaises(ValidationError):
+            ScheduleConfig(days=[8])
+
+    def test_allows_empty_selection(self) -> None:
+        config = ScheduleConfig(enabled=True, days=[], ranges=[])
+        self.assertTrue(config.enabled)
+        self.assertEqual(config.days, [])
+
+
+class TaskXmlTest(unittest.TestCase):
+    def test_build_task_xml(self) -> None:
+        exe = Path(r"C:\Program Files\HongBao & Co\HongBaoHunter.exe")
+        xml_text = build_task_xml([1, 3], ["12:00-13:00", "23:30-07:30"], exe)
+        self.assertIn("T12:00:00", xml_text)
+        self.assertIn("T23:30:00", xml_text)
+        self.assertIn("<Monday />", xml_text)
+        self.assertIn("<Wednesday />", xml_text)
+        self.assertNotIn("<Tuesday />", xml_text)
+        self.assertIn("HongBao &amp; Co", xml_text)
+        self.assertIn("<Arguments>--autostart</Arguments>", xml_text)
+
+    def test_requires_days_and_ranges(self) -> None:
+        exe = Path(r"C:\HongBaoHunter.exe")
+        with self.assertRaises(ValueError):
+            build_task_xml([], ["12:00-13:00"], exe)
+        with self.assertRaises(ValueError):
+            build_task_xml([1], [], exe)
+
+
+class FakeApi:
+    def __init__(self, config: Config, results: list[dict] | None = None) -> None:
+        self.config = config
+        self.running = False
+        self.start_calls = 0
+        self.stop_calls = 0
+        self.results = list(results or [])
+        self.lines: list[str] = []
+        self.events: list[dict] = []
+        self.log_events: list[tuple[str, dict]] = []
+
+    def config_snapshot(self) -> Config:
+        return self.config
+
+    def runner_running(self) -> bool:
+        return self.running
+
+    def scheduler_start_run(self, config: Config) -> dict:
+        self.start_calls += 1
+        result = self.results.pop(0) if self.results else {"ok": True}
+        if result.get("ok"):
+            self.running = True
+        return result
+
+    def scheduler_stop_run(self) -> None:
+        self.stop_calls += 1
+        self.running = False
+
+    def scheduler_report(self, text: str) -> None:
+        self.lines.append(text)
+
+    def scheduler_event(self, record: dict) -> None:
+        self.events.append(record)
+
+    def scheduler_log_event(self, event: str, **fields) -> None:
+        self.log_events.append((event, fields))
+
+
+def scheduled_config(**overrides) -> Config:
+    values = {"enabled": True, "days": [1], "ranges": ["12:00-13:00"]}
+    values.update(overrides)
+    schedule = ScheduleConfig(**values)
+    return Config(
+        session=SessionConfig(window_mode="independent_windows"),
+        schedule=schedule,
+    )
+
+
+class SchedulerTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.monday = datetime(2026, 11, 23, 12, 30)
+        self.after = datetime(2026, 11, 23, 13, 30)
+
+    def test_starts_once_per_window(self) -> None:
+        api = FakeApi(scheduled_config())
+        scheduler = RunScheduler(api)
+        snapshot = scheduler.tick(self.monday)
+        self.assertEqual(api.start_calls, 1)
+        self.assertEqual(snapshot["state"], "running")
+        scheduler.tick(datetime(2026, 11, 23, 12, 31))
+        self.assertEqual(api.start_calls, 1)
+        self.assertEqual(snapshot["window"]["range"], "12:00-13:00")
+        names = [event for event, _fields in api.log_events]
+        self.assertIn("schedule_window_entered", names)
+        self.assertIn("schedule_run_started", names)
+
+    def test_stops_at_window_end(self) -> None:
+        api = FakeApi(scheduled_config())
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        snapshot = scheduler.tick(self.after)
+        self.assertEqual(api.stop_calls, 1)
+        self.assertEqual(snapshot["state"], "waiting")
+        self.assertIsNotNone(snapshot["next"])
+
+    def test_keeps_running_when_stop_outside_disabled(self) -> None:
+        api = FakeApi(scheduled_config(stop_outside=False))
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        snapshot = scheduler.tick(self.after)
+        self.assertEqual(api.stop_calls, 0)
+        self.assertTrue(api.running)
+        self.assertTrue(snapshot["auto_started"])
+
+    def test_does_not_stop_manual_run(self) -> None:
+        api = FakeApi(scheduled_config())
+        api.running = True
+        scheduler = RunScheduler(api)
+        snapshot = scheduler.tick(self.monday)
+        self.assertEqual(api.start_calls, 0)
+        self.assertEqual(snapshot["state"], "manual")
+        api.running = False
+        snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 40))
+        self.assertEqual(api.start_calls, 0)
+        self.assertEqual(snapshot["state"], "finished")
+        scheduler.tick(self.after)
+        self.assertEqual(api.stop_calls, 0)
+
+    def test_no_restart_after_scheduled_run_ends(self) -> None:
+        api = FakeApi(scheduled_config())
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        api.running = False
+        snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 35))
+        self.assertEqual(api.start_calls, 1)
+        self.assertEqual(snapshot["state"], "finished")
+
+    def test_retries_launching_qq(self) -> None:
+        api = FakeApi(
+            scheduled_config(), results=[{"ok": False, "code": "qq_launching"}]
+        )
+        scheduler = RunScheduler(api)
+        first = scheduler.tick(self.monday)
+        self.assertEqual(first["state"], "retry")
+        scheduler.tick(datetime(2026, 11, 23, 12, 30, 4))
+        self.assertEqual(api.start_calls, 1)
+        scheduler.tick(datetime(2026, 11, 23, 12, 30, 9))
+        self.assertEqual(api.start_calls, 2)
+        self.assertEqual(api.results, [])
+
+    def test_blocked_and_logged_once(self) -> None:
+        api = FakeApi(
+            scheduled_config(),
+            results=[
+                {"ok": False, "code": "group_windows_not_found", "error": "无群窗口"},
+                {"ok": False, "code": "group_windows_not_found", "error": "无群窗口"},
+            ],
+        )
+        scheduler = RunScheduler(api)
+        first = scheduler.tick(self.monday)
+        self.assertEqual(first["state"], "blocked")
+        scheduler.tick(datetime(2026, 11, 23, 12, 30, 31))
+        self.assertEqual(api.start_calls, 2)
+        messages = [line for line in api.lines if "启动失败" in line]
+        self.assertEqual(len(messages), 1)
+
+    def test_disabled_stops_scheduled_run(self) -> None:
+        api = FakeApi(scheduled_config())
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        api.config.schedule.enabled = False
+        snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 31))
+        self.assertEqual(api.stop_calls, 1)
+        self.assertEqual(snapshot["state"], "disabled")
+
+    def test_invalid_plan_is_disabled(self) -> None:
+        api = FakeApi(scheduled_config(ranges=[]))
+        scheduler = RunScheduler(api)
+        snapshot = scheduler.tick(self.monday)
+        self.assertEqual(snapshot["state"], "disabled")
+        self.assertEqual(api.start_calls, 0)
+
+
+class ScheduleApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.tmp.name) / "config.yaml"
+        self.config = Config(
+            session=SessionConfig(window_mode="independent_windows"),
+            schedule=ScheduleConfig(
+                enabled=True, days=[1, 2], ranges=["12:00-13:00"]
+            ),
+        )
+        self.api = DesktopApi(self.config, self.config_path)
+
+    def tearDown(self) -> None:
+        self.api._shutdown()
+        self.tmp.cleanup()
+
+    def test_schedule_status_without_task_query(self) -> None:
+        data = self.api.schedule_status()
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["plan"]["days"], [1, 2])
+        self.assertIn("12:00-13:00", data["plan"]["description"])
+        self.assertFalse(data["task"]["checked"])
+        self.assertIsNone(data["task"]["registered"])
+
+    def test_state_includes_schedule_snapshot(self) -> None:
+        state = self.api.poll(0, 0)["state"]
+        self.assertIn("schedule", state)
+        self.assertEqual(state["schedule"]["state"], "disabled")
+
+    def test_scheduler_log_event_writes_jsonl(self) -> None:
+        self.api.scheduler_log_event(
+            "schedule_window_entered", range="12:00-13:00"
+        )
+        files = list((Path(self.tmp.name) / "data").glob("events-*.jsonl"))
+        self.assertEqual(len(files), 1)
+        content = files[0].read_text(encoding="utf-8")
+        self.assertIn('"run_id": "scheduler"', content)
+        self.assertIn("schedule_window_entered", content)
+
+
+if __name__ == "__main__":
+    unittest.main()

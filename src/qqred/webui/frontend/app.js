@@ -26,6 +26,8 @@
     fillingForm: false,
     configSaveTimer: null,
     configSaving: false,
+    lastScheduleAt: 0,
+    scheduleLoading: false,
   };
 
   let toastTimer = null;
@@ -106,6 +108,17 @@
       $("exitCloseQqDefault").checked = Boolean(ui.exit_close_qq);
       $("exitDefaultAction").value = ui.exit_default_action || "quit";
       $("exitPromptText").value = ui.exit_prompt_text || "";
+      const schedule = config.schedule || {};
+      $("scheduleEnabled").checked = Boolean(schedule.enabled);
+      const days = Array.isArray(schedule.days) ? schedule.days : [];
+      for (let day = 1; day <= 7; day += 1) {
+        $(`day${day}`).checked = days.includes(day);
+      }
+      $("scheduleRanges").value = (schedule.ranges || []).join("\n");
+      $("scheduleStopOutside").checked = schedule.stop_outside !== false;
+      const startup = config.startup || {};
+      $("startupEnabled").checked = Boolean(startup.enabled);
+      $("startupLaunchQq").checked = Boolean(startup.launch_qq);
     } finally {
       state.fillingForm = false;
     }
@@ -152,6 +165,22 @@
     config.ui.exit_prompt_text =
       $("exitPromptText").value.trim() || "退出 HongBao Hunter？";
     config.ui.clear_log_on_run = $("clearLogOnRun").checked;
+
+    config.schedule = config.schedule || {};
+    config.schedule.enabled = $("scheduleEnabled").checked;
+    config.schedule.days = [];
+    for (let day = 1; day <= 7; day += 1) {
+      if ($(`day${day}`).checked) config.schedule.days.push(day);
+    }
+    config.schedule.ranges = $("scheduleRanges").value
+      .split(/\r?\n|[,，;；]/)
+      .map((item) => item.trim())
+      .filter(Boolean);
+    config.schedule.stop_outside = $("scheduleStopOutside").checked;
+
+    config.startup = config.startup || {};
+    config.startup.enabled = $("startupEnabled").checked;
+    config.startup.launch_qq = $("startupLaunchQq").checked;
     return config;
   }
 
@@ -177,12 +206,128 @@
       $("configStatus").classList.remove("err");
       $("configStatus").textContent =
         `已自动保存 ${new Date().toLocaleTimeString()}`;
+      $("settingsStatus").classList.toggle("err", Boolean(result.warnings && result.warnings.length));
+      $("settingsStatus").textContent =
+        result.warnings && result.warnings.length
+          ? result.warnings.join("；")
+          : `已自动保存 ${new Date().toLocaleTimeString()}`;
+      if (result.warnings && result.warnings.length) {
+        toast(result.warnings[0], true);
+      }
+      refreshScheduleStatus(false);
     } catch (error) {
       $("configStatus").textContent = `自动保存失败：${error}`;
       $("configStatus").classList.add("err");
     } finally {
       state.configSaving = false;
     }
+  }
+
+  async function syncScheduleTask(action) {
+    const button = action === "register" ? $("registerTaskBtn") : $("removeTaskBtn");
+    button.disabled = true;
+    try {
+      await ensureConfigSaved();
+      const result = await api().sync_schedule_task(action);
+      if (!result || !result.ok) {
+        toast(
+          (result && result.error) ||
+            (action === "register" ? "注册任务计划失败" : "移除任务计划失败"),
+          true,
+        );
+      } else {
+        toast(result.message || "任务计划已更新");
+      }
+    } catch (error) {
+      toast(`任务计划操作失败：${error}`, true);
+    } finally {
+      button.disabled = false;
+      refreshScheduleStatus(true);
+    }
+  }
+
+  async function ensureConfigSaved() {
+    window.clearTimeout(state.configSaveTimer);
+    if (!state.configSaving) {
+      await saveConfigNow();
+    }
+    const deadline = Date.now() + 1500;
+    while (state.configSaving && Date.now() < deadline) {
+      await delay(100);
+    }
+  }
+
+  async function refreshScheduleStatus(includeTask = false) {
+    if (!state.initialized || state.scheduleLoading) return;
+    state.scheduleLoading = true;
+    try {
+      const data = await api().schedule_status(Boolean(includeTask));
+      if (!data || !data.ok) {
+        $("scheduleStatusText").textContent =
+          (data && data.error) || "读取定时状态失败";
+        return;
+      }
+      state.lastScheduleAt = Date.now();
+      renderScheduleStatus(data);
+    } catch (error) {
+      $("scheduleStatusText").textContent = `读取定时状态失败：${error}`;
+    } finally {
+      state.scheduleLoading = false;
+    }
+  }
+
+  function renderScheduleStatus(data) {
+    const plan = data.plan || {};
+    const scheduler = data.scheduler || {};
+    const task = data.task || {};
+    const parts = [];
+    parts.push(`计划：${plan.description || "未设置"}`);
+    parts.push(`状态：${scheduler.message || "-"}`);
+    if (plan.next) {
+      parts.push(`下次：${shortTime(plan.next.start)}（${plan.next.range}）`);
+    }
+    if (task.checked) {
+      parts.push(`任务计划：${task.registered ? "已注册" : "未注册"}`);
+    }
+    if (!data.packaged) {
+      parts.push("源码运行：不会注册任务计划/开机自启");
+    }
+    $("scheduleStatusText").textContent = parts.join(" · ");
+
+    const startup = data.startup || {};
+    $("startupStatusText").textContent =
+      `注册表：${startup.registered ? "已写入" : "未写入"}` +
+      ` · 配置：${startup.enabled ? "启用" : "关闭"}` +
+      ` · QQ 连锁：${startup.launch_qq ? "开启" : "关闭"}`;
+    renderScheduleCard(scheduler);
+  }
+
+  function shortTime(value) {
+    if (!value) return "-";
+    const text = String(value);
+    return `${text.slice(5, 10)} ${text.slice(11, 16)}`.trim() || "-";
+  }
+
+  function renderScheduleCard(schedule) {
+    if (!$("scheduleText")) return;
+    const stateName = (schedule && schedule.state) || "disabled";
+    const window = schedule && schedule.window;
+    const next = schedule && schedule.next;
+    let text = "未启用";
+    if (stateName === "waiting") {
+      text = next ? `等待 ${shortTime(next.start)}` : "无后续区间";
+    } else if (stateName === "running") {
+      text = `运行中 ${window ? window.range : ""}`.trim();
+    } else if (stateName === "manual") {
+      text = "手动运行中";
+    } else if (stateName === "finished") {
+      text = "本时段已结束";
+    } else if (stateName === "retry") {
+      text = "等待重试";
+    } else if (stateName === "blocked") {
+      text = "启动受阻";
+    }
+    $("scheduleText").textContent = text;
   }
 
   async function refreshStats() {
@@ -288,6 +433,7 @@
     $("targetText").textContent = snapshot.target || "自动检测";
     $("scanText").textContent = snapshot.scan || "-";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
+    renderScheduleCard(snapshot.schedule);
     renderGroups(snapshot.groups, snapshot.window_status);
 
     $("startBtn").disabled = running;
@@ -394,6 +540,12 @@
       ) {
         refreshStats();
       }
+      if (
+        $("panel-settings").classList.contains("active")
+        && Date.now() - state.lastScheduleAt > 10000
+      ) {
+        refreshScheduleStatus(false);
+      }
       state.lastErrorToast = false;
     } catch (error) {
       if (!state.lastErrorToast) {
@@ -418,6 +570,12 @@
         candidate: record.candidate,
       });
       if (payload) showApproval(payload);
+    } else if (event === "schedule_started") {
+      toast(`定时任务：${record.message || "已按计划开始"}`);
+    } else if (event === "schedule_blocked") {
+      toast(`定时任务：${record.message || "启动受阻"}`, true);
+    } else if (event === "schedule_task_error") {
+      toast(`任务计划：${record.message || "同步失败"}`, true);
     } else if (event === "group_windows") {
       renderGroups(record.groups || []);
     } else if (event === "grab_finished" && record.status === "success") {
@@ -487,7 +645,13 @@
     if (text.startsWith("[错误]") || text.includes("失败")) return "err";
     if (text.includes("[领取]")) return "grab";
     if (text.includes("[结果]") || text.includes("[完成]")) return "ok";
-    if (text.includes("[自动]") || text.includes("[扫描]")) return "dim";
+    if (
+      text.includes("[自动]") ||
+      text.includes("[扫描]") ||
+      text.includes("[定时]") ||
+      text.includes("[启动]")
+    )
+      return "dim";
     return "";
   }
 
@@ -586,6 +750,7 @@
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
     if (name === "stats") refreshStats();
+    if (name === "settings") refreshScheduleStatus(true);
   }
 
   function bindUi() {
@@ -629,6 +794,18 @@
 
     $("configForm").addEventListener("input", scheduleConfigSave);
     $("configForm").addEventListener("change", scheduleConfigSave);
+    $("settingsForm").addEventListener("input", scheduleConfigSave);
+    $("settingsForm").addEventListener("change", scheduleConfigSave);
+
+    $("refreshScheduleBtn").addEventListener("click", () => {
+      refreshScheduleStatus(true);
+    });
+    $("registerTaskBtn").addEventListener("click", () => {
+      syncScheduleTask("register");
+    });
+    $("removeTaskBtn").addEventListener("click", () => {
+      syncScheduleTask("remove");
+    });
 
     $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
@@ -945,6 +1122,7 @@
       events: [],
       pending: null,
       groups: [],
+      mockTask: false,
     };
 
     function pushLine(text) {
@@ -981,6 +1159,26 @@
             elapsed_ms: 160,
           },
         },
+        schedule: previewSchedule(),
+      };
+    }
+
+    function previewSchedule() {
+      const plan = config.schedule || {};
+      const enabled = Boolean(plan.enabled);
+      const ranges = plan.ranges || [];
+      return {
+        enabled,
+        state: enabled ? "waiting" : "disabled",
+        active: false,
+        window: null,
+        next:
+          enabled && ranges.length
+            ? { range: ranges[0], start: "2026-11-27T12:00", end: "2026-11-27T13:00" }
+            : null,
+        message: enabled ? "等待下一个时间段：11-27 12:00" : "定时未启用",
+        auto_started: false,
+        updated_at: new Date().toISOString(),
       };
     }
 
@@ -1007,7 +1205,45 @@
       },
       async save_config(payload) {
         Object.assign(config, payload);
-        return { ok: true };
+        return { ok: true, warnings: [] };
+      },
+      async schedule_status(includeTask) {
+        const plan = config.schedule || {};
+        const enabled = Boolean(plan.enabled);
+        const ranges = plan.ranges || [];
+        const description = ranges.length
+          ? `${(plan.days || []).length === 7 ? "每天" : "部分星期"} · ${ranges.join("、")}`
+          : "未设置";
+        return {
+          ok: true,
+          packaged: false,
+          scheduler: previewSchedule(),
+          plan: {
+            days: plan.days || [],
+            ranges,
+            description,
+            stop_outside: plan.stop_outside !== false,
+            active: null,
+            next: previewSchedule().next,
+          },
+          startup: {
+            enabled: Boolean((config.startup || {}).enabled),
+            launch_qq: Boolean((config.startup || {}).launch_qq),
+            registered: Boolean((config.startup || {}).enabled),
+          },
+          task: {
+            name: "HongBaoHunter-Schedule",
+            registered: runtime.mockTask,
+            checked: Boolean(includeTask),
+          },
+        };
+      },
+      async sync_schedule_task(action) {
+        runtime.mockTask = action === "register";
+        return {
+          ok: true,
+          message: action === "register" ? "任务计划已注册（预览）。" : "任务计划已移除（预览）。",
+        };
       },
       async environment_status() {
         return {
@@ -1183,6 +1419,16 @@
         exit_default_action: "quit",
         exit_close_qq: false,
         clear_log_on_run: false,
+      },
+      schedule: {
+        enabled: false,
+        days: [1, 2, 3, 4, 5, 6, 7],
+        ranges: ["12:00-13:00", "19:30-21:00"],
+        stop_outside: true,
+      },
+      startup: {
+        enabled: false,
+        launch_qq: false,
       },
     };
   }
