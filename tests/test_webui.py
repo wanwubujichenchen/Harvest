@@ -64,6 +64,29 @@ class WebuiApiTest(unittest.TestCase):
         self.assertEqual(again["lines"], [])
         self.assertEqual(again["events"], [])
 
+    def test_complete_onboarding_persists(self) -> None:
+        self.assertFalse(self.api.config.app.onboarded)
+        result = self.api.complete_onboarding()
+        self.assertTrue(result["ok"])
+        self.assertTrue(self.api.config.app.onboarded)
+        self.assertTrue(load_config(self.config_path).app.onboarded)
+
+    def test_environment_status_shape(self) -> None:
+        status = self.api.environment_status()
+        self.assertTrue(status["ok"])
+        self.assertIn("qq_running", status)
+        self.assertIn("qq_accessibility", status)
+        self.assertIn("qq_path", status)
+
+    def test_save_qq_path_validation(self) -> None:
+        missing = self.api.save_qq_path(str(Path(self.tmp.name) / "missing.exe"))
+        self.assertFalse(missing["ok"])
+        dummy = Path(self.tmp.name) / "QQ.exe"
+        dummy.write_text("", encoding="utf-8")
+        saved = self.api.save_qq_path(str(dummy))
+        self.assertTrue(saved["ok"])
+        self.assertEqual(load_config(self.config_path).platform.qq_path, str(dummy))
+
     def test_approval_event_sets_pending_state(self) -> None:
         self.api._push_event(
             {

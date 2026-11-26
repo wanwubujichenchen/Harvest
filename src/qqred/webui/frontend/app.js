@@ -12,6 +12,7 @@
     mock: false,
     pollTimer: null,
     lastErrorToast: false,
+    confirmResolver: null,
   };
 
   let toastTimer = null;
@@ -61,6 +62,10 @@
       $("previewBadge").classList.remove("hidden");
       appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
     }
+    refreshEnvironment();
+    if (!boot.config.app.onboarded) {
+      window.setTimeout(() => maybeOnboard(), 400);
+    }
   }
 
   function fillForm(config) {
@@ -85,6 +90,7 @@
     $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
     $("restoreForeground").checked = Boolean(config.action.restore_foreground);
     $("dataDirText").textContent = config.app.data_dir || "./data";
+    $("qqPath").value = config.platform.qq_path || "";
     $("modeSelect").title = "只观察不会自动切换群；自动领取和人工确认会切换到目标群。";
   }
 
@@ -101,6 +107,8 @@
     config.session.window_title = $("windowTitle").value.trim() || "QQ";
     config.session.target_chat = $("targetChat").value.trim() || null;
     config.session.self_name = $("selfName").value.trim() || null;
+    config.platform = config.platform || {};
+    config.platform.qq_path = $("qqPath").value.trim();
 
     config.policy.allowed_types = [];
     if ($("typeNormal").checked) config.policy.allowed_types.push("normal");
@@ -292,18 +300,26 @@
     $("startBtn").addEventListener("click", async () => {
       if (!state.baseConfig) return;
       const config = collectConfig();
-      try {
-        const result = await api().start_run(config);
-        if (!result || !result.ok) {
-          toast((result && result.error) || "启动失败", true);
-          return;
-        }
-        state.baseConfig = config;
-        setTab("log");
-      } catch (error) {
-        toast(`启动失败：${error}`, true);
+      if (!config.app.onboarded) {
+        const ready = await maybeOnboard();
+        if (!ready) return;
+        config.app.onboarded = true;
+      }
+      await attemptStart(config, 0);
+    });
+
+    $("detectQqBtn").addEventListener("click", async () => {
+      const env = await refreshEnvironment();
+      if (env && env.qq_path) {
+        $("qqPath").value = env.qq_path;
+        toast("已检测到 QQ 路径");
+      } else {
+        toast("未检测到 QQ，请手动选择 QQ.exe 路径", true);
       }
     });
+
+    $("confirmOk").addEventListener("click", () => resolveConfirm(true));
+    $("confirmCancel").addEventListener("click", () => resolveConfirm(false));
 
     $("stopBtn").addEventListener("click", async () => {
       try {
@@ -385,6 +401,143 @@
     });
   }
 
+  async function refreshEnvironment() {
+    try {
+      const env = await api().environment_status();
+      if (env && env.ok) updateEnvHint(env);
+      return env;
+    } catch (error) {
+      $("qqEnvHint").textContent = `环境检查失败：${error}`;
+      return null;
+    }
+  }
+
+  function updateEnvHint(env) {
+    const parts = [];
+    parts.push(env.qq_path ? `QQ：${env.qq_path}` : "QQ：未检测到");
+    parts.push(env.qq_running ? "运行中" : "未运行");
+    parts.push(env.qq_accessibility ? "辅助功能已启用" : "辅助功能未启用");
+    $("qqEnvHint").textContent = parts.join(" · ");
+  }
+
+  async function maybeOnboard() {
+    if (!state.baseConfig) return false;
+    if (state.baseConfig.app.onboarded) return true;
+    const env = await refreshEnvironment();
+    const lines = [
+      "系统将检查并配置以下内容：",
+      `• QQ 程序：${(env && env.qq_path) || "未检测到（可在配置页手动指定）"}`,
+      `• QQ 状态：${env && env.qq_running ? "运行中" : "未运行"}`,
+      `• 辅助功能参数：${env && env.qq_accessibility ? "已启用" : "未启用"}`,
+      "• WebView2：已就绪",
+      `• 数据目录：${state.baseConfig.app.data_dir || "./data"}`,
+      "",
+      "系统组件（.NET / WebView2）安装在系统默认位置，不会询问自定义盘符。",
+      "关闭此弹窗将不会启动程序。",
+    ];
+    const answer = await showConfirm({
+      title: "首次运行环境检查",
+      message: lines.join("\n"),
+      okText: "确认并继续",
+      cancelText: "关闭",
+    });
+    if (!answer.ok) return false;
+    try {
+      const result = await api().complete_onboarding();
+      if (!result || !result.ok) {
+        toast((result && result.error) || "保存引导状态失败", true);
+        return false;
+      }
+      state.baseConfig = result.config;
+      return true;
+    } catch (error) {
+      toast(`环境配置失败：${error}`, true);
+      return false;
+    }
+  }
+
+  async function attemptStart(config, attempt) {
+    try {
+      const result = await api().start_run(config);
+      if (result && result.ok) {
+        state.baseConfig = config;
+        setTab("log");
+        return true;
+      }
+      if (result && result.code === "qq_restart_required") {
+        const answer = await showConfirm({
+          title: "需要重启 QQ",
+          message:
+            "系统启动需要重启 QQ，是否立即执行？\n\n重启后 QQ 会带 --force-renderer-accessibility 参数运行。",
+          okText: "立即重启",
+          cancelText: "取消",
+        });
+        if (!answer.ok) return false;
+        const restart = await api().restart_qq();
+        if (!restart || !restart.ok) {
+          toast((restart && restart.error) || "QQ 重启失败", true);
+          return false;
+        }
+        toast("QQ 正在重启，等待就绪…");
+        await delay(6000);
+        return attemptStart(config, attempt + 1);
+      }
+      if (result && result.code === "qq_launching") {
+        if (attempt >= 4) {
+          toast("QQ 启动超时，请手动启动 QQ 后重试。", true);
+          return false;
+        }
+        toast(`QQ 正在启动，等待就绪…（${attempt + 1}/4）`);
+        await delay(5000);
+        return attemptStart(config, attempt + 1);
+      }
+      if (result && result.code === "qq_not_found") {
+        setTab("config");
+        $("qqPath").focus();
+      }
+      toast((result && result.error) || "启动失败", true);
+      return false;
+    } catch (error) {
+      toast(`启动失败：${error}`, true);
+      return false;
+    }
+  }
+
+  function showConfirm({
+    title,
+    message,
+    okText = "确定",
+    cancelText = "取消",
+    checkboxLabel = "",
+  }) {
+    return new Promise((resolve) => {
+      state.confirmResolver = resolve;
+      $("confirmTitle").textContent = title;
+      $("confirmMessage").textContent = message;
+      $("confirmOk").textContent = okText;
+      $("confirmCancel").textContent = cancelText;
+      $("confirmCheck").checked = false;
+      if (checkboxLabel) {
+        $("confirmCheckLabel").textContent = checkboxLabel;
+        $("confirmCheckRow").classList.remove("hidden");
+      } else {
+        $("confirmCheckRow").classList.add("hidden");
+      }
+      $("confirmModal").classList.remove("hidden");
+    });
+  }
+
+  function resolveConfirm(ok) {
+    $("confirmModal").classList.add("hidden");
+    const resolve = state.confirmResolver;
+    state.confirmResolver = null;
+    if (resolve) resolve({ ok, checked: $("confirmCheck").checked });
+  }
+
+  function delay(ms) {
+    return new Promise((resolve) => window.setTimeout(resolve, ms));
+  }
+
   // ---------- 浏览器预览（没有 pywebview 时） ----------
 
   function enableMock() {
@@ -451,6 +604,26 @@
         Object.assign(config, payload);
         return { ok: true };
       },
+      async environment_status() {
+        return {
+          ok: true,
+          qq_path: config.platform.qq_path || "C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
+          qq_running: true,
+          qq_accessibility: true,
+          webview2: true,
+        };
+      },
+      async save_qq_path(path) {
+        config.platform.qq_path = path;
+        return { ok: true };
+      },
+      async complete_onboarding() {
+        config.app.onboarded = true;
+        return { ok: true, config };
+      },
+      async restart_qq() {
+        return { ok: true };
+      },
       async list_chats() {
         return { ok: true, names: ["示例群", "测试群", "26HDU计算机硕士年级群"] };
       },
@@ -483,11 +656,12 @@
   function sampleConfig() {
     return {
       schema_version: 1,
-      app: { mode: "automatic", start_paused: false, data_dir: "./data" },
+      app: { mode: "automatic", start_paused: false, data_dir: "./data", onboarded: true },
       platform: {
         adapter: "windows_uia",
         process_name: "QQ.exe",
         window_class: "Chrome_WidgetWin_1",
+        qq_path: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe",
         expected_launcher_version: "9.9.33.51802",
         expected_app_version: "9.9.37-54395",
         require_accessibility_flag: true,

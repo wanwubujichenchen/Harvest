@@ -4,11 +4,13 @@ app:
   mode: observe
   start_paused: false
   data_dir: ./data
+  onboarded: false        # 首次运行向导完成后置为 true
 
 platform:
   adapter: windows_uia
   process_name: QQ.exe
   window_class: Chrome_WidgetWin_1
+  qq_path: ""               # 留空自动检测；设置页可修改 QQ 路径
   expected_launcher_version: "9.9.33.51802"
   expected_app_version: "9.9.37-54395"
   require_accessibility_flag: true

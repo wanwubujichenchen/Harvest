@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Money_cliker 红包助手</title>
+  <title>HongBao Hunter · 红包猎手</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -11,7 +11,7 @@
     <div class="brand">
       <div class="logo" aria-hidden="true">¥</div>
       <div>
-        <h1>Money_cliker 红包助手</h1>
+        <h1>HongBao Hunter · 红包猎手</h1>
         <p>QQ 群红包自动领取 · 普通 / 拼手气</p>
       </div>
     </div>
@@ -86,6 +86,14 @@
             <label>窗口标题
               <input id="windowTitle" type="text" placeholder="主窗口填 QQ；独立窗口填群窗口标题">
             </label>
+            <div class="form-row span2">
+              <label for="qqPath">QQ 程序路径</label>
+              <div class="input-row">
+                <input id="qqPath" type="text" placeholder="留空自动检测，例如 C:\Program Files\Tencent\QQNT\QQ.exe">
+                <button id="detectQqBtn" class="btn ghost" type="button">自动检测</button>
+              </div>
+              <small id="qqEnvHint" class="hint">启动前会检查 QQ 是否带辅助功能参数运行。</small>
+            </div>
             <div class="form-row span2">
               <label for="targetChat">目标群</label>
               <div class="input-row">
@@ -162,6 +170,21 @@
       <div class="modal-actions">
         <button id="rejectBtn" class="btn ghost" type="button">跳过</button>
         <button id="approveBtn" class="btn primary" type="button">领取</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="confirmModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="confirmTitle">
+    <div class="modal-card">
+      <h2 id="confirmTitle">提示</h2>
+      <p id="confirmMessage" class="modal-message"></p>
+      <label id="confirmCheckRow" class="check hidden">
+        <input id="confirmCheck" type="checkbox">
+        <span id="confirmCheckLabel">以后不再提醒</span>
+      </label>
+      <div class="modal-actions">
+        <button id="confirmCancel" class="btn ghost" type="button">取消</button>
+        <button id="confirmOk" class="btn primary" type="button">确定</button>
       </div>
     </div>
   </div>

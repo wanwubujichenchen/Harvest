@@ -16,12 +16,14 @@ class AppConfig(BaseModel):
     mode: Literal["observe", "assist", "automatic"] = "observe"
     start_paused: bool = False
     data_dir: Path = Path("./data")
+    onboarded: bool = False
 
 
 class PlatformConfig(BaseModel):
     adapter: str = "windows_uia"
     process_name: str = "QQ.exe"
     window_class: str = "Chrome_WidgetWin_1"
+    qq_path: str = ""
     expected_launcher_version: str = ""
     expected_app_version: str = ""
     require_accessibility_flag: bool = True

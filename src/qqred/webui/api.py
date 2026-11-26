@@ -16,6 +16,12 @@ from pydantic import ValidationError
 
 from qqred import __version__
 from qqred.adapters.uia_perception import UiaPerception
+from qqred.app.qq import (
+    environment_status as qq_environment_status,
+    find_qq_path,
+    launch_qq,
+    restart_qq as restart_qq_process,
+)
 from qqred.config import Config, save_config
 from qqred.domain.models import Candidate
 from qqred.webui.paths import resolve_data_dir
@@ -136,6 +142,66 @@ class DesktopApi:
             return {"ok": False, "error": f"读取会话列表失败: {exc}"}
         return {"ok": True, "names": names}
 
+    def environment_status(self) -> dict[str, Any]:
+        status = qq_environment_status(self.config.platform.qq_path)
+        return {
+            "ok": True,
+            "qq_path": status["path"],
+            "qq_running": status["running"],
+            "qq_accessibility": status["accessibility"],
+            "qq_pids": status["pids"],
+            "webview2": True,
+        }
+
+    def complete_onboarding(self) -> dict[str, Any]:
+        with self._lock:
+            config = self.config.model_copy(deep=True)
+            config.app.onboarded = True
+            if config != self.config:
+                try:
+                    save_config(config, self.config_path)
+                except OSError as exc:
+                    return {"ok": False, "error": f"保存配置失败: {exc}"}
+                self.config = config
+            return {
+                "ok": True,
+                "config": self.config.model_dump(mode="json"),
+            }
+
+    def save_qq_path(self, path: str) -> dict[str, Any]:
+        raw = (path or "").strip()
+        if raw:
+            candidate = Path(raw).expanduser()
+            if not candidate.is_file():
+                return {"ok": False, "error": "指定的 QQ 程序不存在，请选择 QQ.exe。"}
+            raw = str(candidate)
+        with self._lock:
+            config = self.config.model_copy(deep=True)
+            config.platform.qq_path = raw
+            if config != self.config:
+                try:
+                    save_config(config, self.config_path)
+                except OSError as exc:
+                    return {"ok": False, "error": f"保存配置失败: {exc}"}
+                self.config = config
+        return {"ok": True}
+
+    def restart_qq(self) -> dict[str, Any]:
+        with self._lock:
+            if self._worker is not None and self._worker.is_alive():
+                return {"ok": False, "error": "运行中不能重启 QQ，请先停止。"}
+        path = find_qq_path(self.config.platform.qq_path)
+        if not path:
+            return {
+                "ok": False,
+                "code": "qq_not_found",
+                "error": "未找到 QQ 程序，请在设置中配置 QQ.exe 路径。",
+            }
+        ok = restart_qq_process(path)
+        if not ok:
+            return {"ok": False, "error": "QQ 重启失败，请手动启动后重试。"}
+        return {"ok": True, "message": "QQ 已带辅助功能参数重启。"}
+
     def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         try:
             config = Config.model_validate(payload)
@@ -146,6 +212,30 @@ class DesktopApi:
                 "ok": False,
                 "error": "自动模式需要先勾选“允许自动领取（automatic 总开关）”。",
             }
+
+        qq_status = qq_environment_status(config.platform.qq_path)
+        if not qq_status["running"]:
+            qq_path = qq_status["path"]
+            if not qq_path:
+                return {
+                    "ok": False,
+                    "code": "qq_not_found",
+                    "error": "未找到 QQ 程序，请先在设置中配置 QQ.exe 路径。",
+                }
+            if not launch_qq(qq_path):
+                return {"ok": False, "error": "QQ 启动失败，请检查路径或手动启动。"}
+            return {
+                "ok": False,
+                "code": "qq_launching",
+                "error": "QQ 正在带辅助功能参数启动，请稍候重试。",
+            }
+        if not qq_status["accessibility"]:
+            return {
+                "ok": False,
+                "code": "qq_restart_required",
+                "error": "QQ 正在运行但未带 --force-renderer-accessibility，需要重启 QQ。",
+            }
+
         if config != self.config:
             try:
                 save_config(config, self.config_path)

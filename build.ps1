@@ -31,9 +31,9 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-$exe = Join-Path $PSScriptRoot "dist\MoneyCliker.exe"
+$exe = Join-Path $PSScriptRoot "dist\HongBaoHunter.exe"
 if (-not (Test-Path $exe)) {
-    Write-Host "未生成 dist\MoneyCliker.exe。" -ForegroundColor Red
+    Write-Host "未生成 dist\HongBaoHunter.exe。" -ForegroundColor Red
     exit 1
 }
 
@@ -44,4 +44,4 @@ if (-not (Test-Path $distConfig)) {
 
 Write-Host ""
 Write-Host "构建完成：$exe" -ForegroundColor Green
-Write-Host "将 dist\MoneyCliker.exe 与 dist\config.yaml 放在同一目录即可便携运行。"
+Write-Host "将 dist\HongBaoHunter.exe 与 dist\config.yaml 放在同一目录即可便携运行。"

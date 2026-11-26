@@ -1,8 +1,8 @@
-# Money_cliker
+# HongBao Hunter · 红包猎手
 
-QQ 群红包自动领取工具。Windows UIA 感知、卡片 `Invoke` 领取、结果弹窗回读与审计；支持普通与拼手气红包，语音/专属/口令一律过滤。单账号、单群、只处理可视列表底部的最新红包。
+QQ 群红包自动领取工具。Windows UIA 感知、卡片 `Invoke` 领取、结果弹窗回读与审计；支持普通与拼手气红包，语音/专属/口令一律过滤。单账号、单群，只处理可视列表底部的最新红包。
 
-当前版本：**v2.1.0（WebUI + CLI）**。WebView2 桌面壳、托盘、配置表单、群列表自动发现、运行日志与便携 exe。
+当前版本：**v3.0.0（WebUI + 首次运行环境检查）**。WebView2 桌面壳、托盘、配置表单、群列表自动发现、QQ 路径检测与带参启动、运行日志与便携 exe。
 
 ## 环境要求
 
@@ -35,11 +35,13 @@ python -m qqred.webui.app
 ```
 
 - 前端为本地 HTML/CSS/JS，由 pywebview + WebView2 套壳；关闭窗口会隐藏到托盘，右键托盘图标或界面“退出”可结束程序。
+- 首次运行弹出环境检查：QQ 路径、QQ 运行状态、辅助功能参数、WebView2、数据目录；系统组件安装在系统默认位置，关闭弹窗不会启动。
+- 启动时检测 QQ：未运行则以 `--force-renderer-accessibility` 启动；已运行但未带参数时弹窗询问并重启 QQ。
 - 主窗口包含运行状态、开始/停止、运行日志与配置页；配置读写与运行控制通过本地 JS API 完成。
 - “读取群列表”会从 QQ 主窗口的会话列表读取群名，选择后保存即可，无需手动拖出独立群窗口。
 - 模式：自动领取、只观察、人工确认（候选弹出确认框）。
 - 首次运行会在程序目录生成/读取 `config.yaml`；GUI 保存配置会重写该文件（注释不保留）。
-- 配置页可设置目标群、红包类型、冷却、每小时/每日上限、静默时段、最后 N 行、滚回底部与前台归还。
+- 配置页可设置 QQ 路径、目标群、红包类型、冷却、每小时/每日上限、静默时段、最后 N 行、滚回底部与前台归还。
 
 ### 便携 exe
 
@@ -47,7 +49,7 @@ python -m qqred.webui.app
 powershell -ExecutionPolicy Bypass -File build.ps1
 ```
 
-输出 `dist\MoneyCliker.exe`（单文件，无需安装 Python）。首次运行会在 exe 同目录生成 `config.yaml`；数据写入同目录 `data\`。将 exe 与 `config.yaml` 放在同一目录即可便携使用。
+输出 `dist\HongBaoHunter.exe`（单文件，无需安装 Python）。首次运行会在 exe 同目录生成 `config.yaml`；数据写入同目录 `data\`。将 exe 与 `config.yaml` 放在同一目录即可便携使用。
 
 ## 配置
 
@@ -70,6 +72,9 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 | `action.focus_hold_seconds` | 归还后暂停抢前台的时间，默认 10 秒 |
 | `action.auto_focus_idle_ms` | 用户空闲多久后才抢占前台，默认 2000ms |
 | `app.data_dir` | 日志与尝试库目录，默认 `./data` |
+| `session.id` | 会话标识，用于单实例与日志 |
+| `platform.qq_path` | QQ.exe 路径；留空自动检测，可在配置页修改 |
+| `app.onboarded` | 首次运行环境检查是否已完成 |
 
 ## 使用
 
@@ -116,6 +121,7 @@ qqred --mode automatic
 - **v1.2**：拼手气红包支持（已完成）。
 - **v2.0**：托盘 + 主窗口 GUI、配置表单与群列表发现、日志/状态、便携 exe（已完成）。
 - **v2.1**：前端切换为 Web（本地 HTML/CSS/JS）+ pywebview/WebView2 桌面壳，移除 PySide6（已完成）。
+- **v3.0**：品牌改为 HongBao Hunter；首次运行环境检查、QQ 路径检测/带参启动、启动前 QQ 重启确认（开发中）。
 
 ## 测试
 

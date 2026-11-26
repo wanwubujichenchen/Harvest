@@ -22,3 +22,6 @@ venv/
 
 # IDE / 浏览器预览临时产物
 .trae-html-share-packages/
+
+# UIAutomation 运行日志
+@AutomationLog.txt

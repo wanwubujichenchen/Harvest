@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "money-cliker"
-version = "2.1.0"
-description = "QQ 群红包自动领取（Windows WebView2 桌面壳，支持普通/拼手气，单账号单群）"
+version = "3.0.0"
+description = "HongBao Hunter 红包猎手：QQ 群红包自动领取（Windows WebView2 桌面壳）"
 requires-python = ">=3.11"
 dependencies = [
     "uiautomation>=2.0.29",
@@ -15,7 +15,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-webui = ["pywebview>=5.0", "pystray>=0.19", "Pillow>=10"]
+webui = ["pywebview>=5.0", "pystray>=0.19", "Pillow>=10", "psutil>=6.0"]
 build = ["pyinstaller>=6.6"]
 
 [project.scripts]

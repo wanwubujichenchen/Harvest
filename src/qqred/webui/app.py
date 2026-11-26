@@ -79,9 +79,9 @@ class TrayController:
             pystray.MenuItem("退出", self.quit),
         )
         self.icon = pystray.Icon(
-            "MoneyCliker",
+            "HongBaoHunter",
             app_image(64),
-            "Money_cliker 红包助手",
+            "HongBao Hunter · 红包猎手",
             menu,
         )
         threading.Thread(target=self.icon.run, name="qqred-tray", daemon=True).start()
@@ -114,7 +114,7 @@ class TrayController:
         if self._hint_shown:
             return
         self._hint_shown = True
-        self.notify("Money_cliker", "程序仍在托盘运行；右键托盘图标可退出。")
+        self.notify("HongBao Hunter", "程序仍在托盘运行；右键托盘图标可退出。")
 
     def stop_icon(self) -> None:
         try:
@@ -146,7 +146,7 @@ class DesktopApp:
         icon_path = ensure_ico(Path(tempfile.gettempdir()) / "moneycliker.ico")
 
         self.window = webview.create_window(
-            "Money_cliker 红包助手",
+            "HongBao Hunter · 红包猎手",
             url=index.as_uri(),
             js_api=self.api,
             width=width,
@@ -203,7 +203,7 @@ def main() -> int:
     try:
         acquire("MoneyCliker-gui")
     except AlreadyRunning:
-        message_box("已在运行", "Money_cliker 图形界面已经启动。")
+        message_box("已在运行", "HongBao Hunter 图形界面已经启动。")
         return 1
     except OSError as exc:
         message_box("启动失败", f"单实例检查失败：{exc}", error=True)
