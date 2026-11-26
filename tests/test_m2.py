@@ -282,6 +282,30 @@ class AuditFailureTest(unittest.TestCase):
         self.assertIn("grab_finished", [event for event, _ in logger.events])
 
 
+class CloseFailureReportingTest(unittest.TestCase):
+    def test_close_failure_still_reports_success_result(self) -> None:
+        action = FakeAction()
+        action.close = lambda window, popup: False  # type: ignore[method-assign]
+        logger = FakeLogger()
+        store = FakeStore()
+        config = Config(session=SessionConfig(window_title="测试群"))
+        runner = GrabRunner(
+            config, FakePerception(), action, store, logger
+        )
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+
+        events = [event for event, _ in logger.events]
+        self.assertIn("grab_close_failed", events)
+        self.assertIn("grab_finished", events)
+        finished = next(
+            fields for event, fields in logger.events if event == "grab_finished"
+        )
+        self.assertTrue(finished["close_failed"])
+        self.assertEqual(finished["status"], GrabStatus.SUCCESS.value)
+        self.assertFalse(finished["audit_failed"])
+        self.assertEqual(store.finished[0][2]["error"], "close_failed")
+
+
 class LoggerFailureTest(unittest.TestCase):
     def test_write_failure_sets_flag_without_raising(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

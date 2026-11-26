@@ -16,7 +16,10 @@ from qqred.adapters.window import (
     WindowInfo,
     find_descendant,
     get_children,
+    is_minimized,
+    minimize_window,
     rect_of,
+    show_window,
 )
 from qqred.config import Config
 from qqred.domain.models import (
@@ -297,32 +300,54 @@ class UiaAction:
         )
 
     def close(self, window: WindowInfo, popup: Any) -> bool:
-        close_icon = find_descendant(
-            popup,
-            lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
-            max_depth=6,
-        )
-        if close_icon is None:
-            close_icon = find_descendant(
-                window.control,
-                lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
-                max_depth=30,
-            )
-        if close_icon is None:
-            return False
-        pattern = close_icon.GetPattern(auto.PatternId.InvokePattern)
-        if pattern is None:
-            return False
+        # 最小化窗口里的结果弹窗不暴露关闭按钮；短暂恢复窗口让 QQ 完成布局，
+        # 弹窗通常会随恢复自动消失。处理完后恢复最小化，避免改变用户窗口状态。
+        minimized = is_minimized(window.hwnd)
+        if minimized:
+            show_window(window.hwnd)
+            time.sleep(0.6)
         try:
-            pattern.Invoke()
-        except Exception:
-            return False
-        deadline = time.monotonic() + 1.5
-        while time.monotonic() < deadline:
             if self.find_popup(window) is None:
+                # 结果弹窗可能已自动关闭；无需再找关闭按钮。
                 return True
-            time.sleep(0.1)
-        return False
+
+            close_icon = find_descendant(
+                popup,
+                lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
+                max_depth=6,
+            )
+            if close_icon is None:
+                # 部分 QQ 版本的结果弹窗使用普通“关闭”按钮，类名不含 close-icon。
+                close_icon = find_descendant(
+                    popup,
+                    lambda node: node.ControlTypeName == "ButtonControl"
+                    and "close" in (node.ClassName or "").lower(),
+                    max_depth=8,
+                )
+            if close_icon is None:
+                close_icon = find_descendant(
+                    window.control,
+                    lambda node: CLOSE_ICON_CLASS in (node.ClassName or ""),
+                    max_depth=30,
+                )
+            if close_icon is None:
+                return False
+            pattern = close_icon.GetPattern(auto.PatternId.InvokePattern)
+            if pattern is None:
+                return False
+            try:
+                pattern.Invoke()
+            except Exception:
+                return False
+            deadline = time.monotonic() + 1.5
+            while time.monotonic() < deadline:
+                if self.find_popup(window) is None:
+                    return True
+                time.sleep(0.1)
+            return False
+        finally:
+            if minimized:
+                minimize_window(window.hwnd)
 
     def card_state(self, window: WindowInfo, candidate: Candidate) -> CardState | None:
         try:

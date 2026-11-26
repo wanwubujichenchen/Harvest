@@ -399,6 +399,7 @@ class ObserveRunner:
         self.logger.log(
             "scan_failed",
             group_name=window.group_name,
+            group_label=window.display_name,
             hwnd=f"0x{window.hwnd:x}",
             reason=exc.reason,
             message=str(exc),
@@ -410,6 +411,8 @@ class ObserveRunner:
     def _after_grab(self, window: WindowInfo, was_minimized: bool) -> None:
         """领取后归还原前台，并恢复窗口原本的最小化状态。"""
         if self.config.action.restore_foreground:
+            # 等待结果弹窗/QQ 激活完成，避免抢前台发生在归还之后。
+            time.sleep(0.35)
             self._restore_foreground(require_user_active=False)
         if was_minimized and not is_minimized(window.hwnd):
             minimize_window(window.hwnd)
@@ -547,6 +550,8 @@ class ObserveRunner:
         self.logger.log(
             "scan_summary",
             group_name=group_name,
+            group_label=getattr(window, "display_name", None),
+            hwnd=f"0x{window.hwnd:x}",
             rows=result.rows,
             visible_rows=result.visible_rows,
             candidates=len(result.candidates),

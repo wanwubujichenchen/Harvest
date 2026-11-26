@@ -190,27 +190,47 @@ class GrabRunner:
             f"text={result.raw_text!r} | {latency_ms}ms"
         )
 
+        safe_status = (
+            GrabStatus.UNKNOWN
+            if result.status in (GrabStatus.UNKNOWN, GrabStatus.NETWORK_ERROR)
+            else result.status
+        )
         closed = self.action.close(window, popup)
         if not closed:
-            self._finish(
+            finished = self._finish(
                 candidate,
-                result.status,
+                safe_status,
                 amount=result.amount,
                 error="close_failed",
             )
             self.logger.log(
                 "grab_close_failed",
                 message_key=candidate.message_key,
-                status=result.status.value,
+                status=safe_status.value,
+                amount=(
+                    str(result.amount) if result.amount is not None else None
+                ),
+                **group_fields,
             )
-            self._report("[领取失败] 结果弹窗关闭失败，暂停。")
+            # 红包已经领取成功，只是结果弹窗未能确认关闭；仍然计入本次统计，
+            # 但运行器会暂停等待人工核对界面状态。
+            self.logger.log(
+                "grab_finished",
+                message_key=candidate.message_key,
+                status=safe_status.value,
+                amount=(
+                    str(result.amount) if result.amount is not None else None
+                ),
+                latency_ms=latency_ms,
+                close_failed=True,
+                audit_failed=not finished,
+                **group_fields,
+            )
+            self._report(
+                f"{group_prefix}[结果] 红包已领取，但结果弹窗关闭失败，暂停。"
+            )
             return False
 
-        safe_status = (
-            GrabStatus.UNKNOWN
-            if result.status in (GrabStatus.UNKNOWN, GrabStatus.NETWORK_ERROR)
-            else result.status
-        )
         if not self._finish(candidate, safe_status, amount=result.amount):
             self.logger.log(
                 "grab_finished",

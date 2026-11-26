@@ -78,6 +78,7 @@ class DesktopApi:
             "last_error": None,
             "pending_approval": None,
             "groups": [],
+            "window_status": {},
         }
 
     def _attach_window(self, window: Any) -> None:
@@ -162,6 +163,12 @@ class DesktopApi:
         ]
         with self._lock:
             self._state["groups"] = payload
+            current = {item["hwnd"] for item in payload}
+            self._state["window_status"] = {
+                hwnd: status
+                for hwnd, status in self._state.get("window_status", {}).items()
+                if hwnd in current
+            }
             if payload:
                 self._state["target"] = "、".join(
                     item["label"] for item in payload
@@ -419,6 +426,12 @@ class DesktopApi:
         elif event == "group_windows":
             groups = record.get("groups") or []
             self._state["groups"] = groups
+            current = {item.get("hwnd") for item in groups}
+            self._state["window_status"] = {
+                hwnd: status
+                for hwnd, status in self._state.get("window_status", {}).items()
+                if hwnd in current
+            }
             labels = [item.get("label") or item.get("name") for item in groups]
             self._state["target"] = (
                 "、".join(label for label in labels if label)
@@ -427,12 +440,39 @@ class DesktopApi:
             )
         elif event == "scan_summary":
             group_name = record.get("group_name")
+            hwnd = record.get("hwnd")
+            if hwnd:
+                self._state.setdefault("window_status", {})[hwnd] = {
+                    "group_name": group_name,
+                    "group_label": record.get("group_label"),
+                    "rows": record.get("rows"),
+                    "visible_rows": record.get("visible_rows"),
+                    "candidates": record.get("candidates"),
+                    "at_bottom": record.get("at_bottom"),
+                    "elapsed_ms": record.get("elapsed_ms"),
+                    "ts": record.get("ts"),
+                    "error": None,
+                }
             prefix = f"{group_name} · " if group_name else ""
             self._state["scan"] = (
                 f"{prefix}{record.get('rows')} 行 / 可见 "
                 f"{record.get('visible_rows')} / 候选 {record.get('candidates')} / "
                 f"{record.get('elapsed_ms')}ms"
             )
+        elif event == "scan_failed":
+            hwnd = record.get("hwnd")
+            if hwnd:
+                status = self._state.setdefault("window_status", {}).setdefault(
+                    hwnd, {}
+                )
+                status.update(
+                    {
+                        "group_name": record.get("group_name"),
+                        "group_label": record.get("group_label"),
+                        "error": record.get("reason") or record.get("message"),
+                        "ts": record.get("ts"),
+                    }
+                )
         elif event == "grab_finished" and record.get("status") == "success":
             self._stats_count += 1
             raw = record.get("amount")

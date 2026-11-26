@@ -148,7 +148,7 @@
     $("targetText").textContent = snapshot.target || "自动检测";
     $("scanText").textContent = snapshot.scan || "-";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
-    renderGroups(snapshot.groups);
+    renderGroups(snapshot.groups, snapshot.window_status);
 
     $("startBtn").disabled = running;
     $("stopBtn").disabled = !running;
@@ -172,11 +172,12 @@
     return { automatic: "自动领取", observe: "只观察", assist: "人工确认" }[mode] || mode || "-";
   }
 
-  function renderGroups(groups) {
+  function renderGroups(groups, statuses) {
     const list = $("groupWindowList");
     if (!list) return;
     const items = Array.isArray(groups) ? groups : [];
-    const signature = JSON.stringify(items);
+    const statusMap = statuses && typeof statuses === "object" ? statuses : {};
+    const signature = JSON.stringify({ items, statusMap });
     if (signature === state.groupsSignature) return;
     state.groupsSignature = signature;
     list.innerHTML = "";
@@ -189,12 +190,37 @@
     }
     for (const item of items) {
       const row = document.createElement("li");
+      const info = document.createElement("div");
+      info.className = "group-info";
       const name = document.createElement("strong");
       name.textContent = item.label || item.name || "未命名群";
       const meta = document.createElement("span");
       meta.className = "hint";
       meta.textContent = `${item.hwnd || ""}${item.minimized ? " · 已最小化" : ""}`;
-      row.append(name, meta);
+      info.append(name, meta);
+
+      const status = document.createElement("span");
+      status.className = "group-status";
+      const detail = statusMap[item.hwnd] || {};
+      if (detail.error) {
+        status.classList.add("err");
+        status.textContent = `扫描失败：${detail.error}`;
+      } else if (detail.at_bottom === false) {
+        status.classList.add("warn");
+        status.textContent =
+          `未在底部 · 自动模式会跳过（${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"}）`;
+      } else if (detail.at_bottom === true) {
+        status.classList.add("ok");
+        status.textContent =
+          `已就绪 · ${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"} · ${detail.elapsed_ms ?? "-"}ms`;
+      } else if (detail.rows != null) {
+        status.classList.add("warn");
+        status.textContent = `底部状态未知 · ${detail.rows} 行，请保持窗口显示最新消息`;
+      } else {
+        status.textContent = item.minimized ? "已最小化 · 等待扫描" : "等待扫描";
+      }
+
+      row.append(info, status);
       list.appendChild(row);
     }
   }
@@ -622,6 +648,22 @@
         last_error: null,
         pending_approval: runtime.pending,
         groups: runtime.groups,
+        window_status: {
+          "0x90bb6": {
+            rows: 12,
+            visible_rows: 3,
+            candidates: 1,
+            at_bottom: false,
+            elapsed_ms: 130,
+          },
+          "0xf0c16": {
+            rows: 17,
+            visible_rows: 3,
+            candidates: 0,
+            at_bottom: true,
+            elapsed_ms: 160,
+          },
+        },
       };
     }
 
