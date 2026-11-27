@@ -50,6 +50,7 @@ class RunScheduler(threading.Thread):
         self._last_attempt = 0.0
         self._retry_delay = 30.0
         self._last_notice: str | None = None
+        self._window_active = False
         # next_run 模式下冻结当前已生效的计划，窗口结束后再采用新配置。
         self._committed_plan: SchedulePlan | None = None
 
@@ -105,7 +106,7 @@ class RunScheduler(threading.Thread):
             except ValueError:
                 fresh_plan = None
 
-        mode = getattr(config.ui, "config_apply_mode", "next_run")
+        mode = getattr(config.ui, "config_apply_mode", "immediate")
         plan = fresh_plan
         if mode == "next_run" and schedule.enabled and self._committed_plan is not None:
             # 当前已生效的计划仍有窗口时，先沿用旧计划；窗口结束后再采用新配置。
@@ -118,10 +119,9 @@ class RunScheduler(threading.Thread):
         running = bool(self.api.runner_running())
 
         if not schedule.enabled or plan is None or plan.empty:
-            should_stop = running and (
-                schedule.stop_manual
-                or (mode == "immediate" and self._auto_started)
-            )
+            # 计划未启用或没有有效区间时，只收尾调度器自己启动的运行；
+            # 手动启动的运行不应被空计划打断。
+            should_stop = running and self._auto_started and mode == "immediate"
             if should_stop:
                 self.api.scheduler_stop_run()
                 self._log_event("schedule_disabled_stop", reason="no_active_plan")
@@ -133,6 +133,7 @@ class RunScheduler(threading.Thread):
             self._attempted = False
             self._manual_seen = False
             self._last_notice = None
+            self._window_active = False
             reason = (
                 "定时计划未启用"
                 if not schedule.enabled
@@ -143,8 +144,10 @@ class RunScheduler(threading.Thread):
         if active is None:
             if self._auto_started and not running:
                 self._auto_started = False
+            # 仅当上一轮仍在时间段内时才按“时间段结束”处理；
+            # 在时间段之外手动启动的运行不应被立即停掉。
             should_stop = running and (
-                schedule.stop_manual
+                (schedule.stop_manual and self._window_active)
                 or (mode == "immediate" and self._auto_started)
             )
             if should_stop:
@@ -166,6 +169,7 @@ class RunScheduler(threading.Thread):
             self._attempted = False
             self._manual_seen = False
             self._last_notice = None
+            self._window_active = False
             return self._publish(
                 moment,
                 "waiting",
@@ -195,6 +199,7 @@ class RunScheduler(threading.Thread):
                 f"（{active.start:%m-%d %H:%M} → {active.end:%m-%d %H:%M}）"
             )
 
+        self._window_active = True
         if running:
             if self._auto_started:
                 return self._publish(

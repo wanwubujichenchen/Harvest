@@ -1,12 +1,21 @@
 from __future__ import annotations
 
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
 from pydantic import ValidationError
 
-from qqred.config import Config, LoggingConfig, SessionConfig, UiConfig
+from qqred.adapters.jsonl_log import JsonlLogger
+from qqred.config import (
+    Config,
+    LoggingConfig,
+    SessionConfig,
+    UiConfig,
+    load_config,
+    save_config,
+)
 from qqred.webui.api import DesktopApi
 from qqred.webui.paths import resolve_data_dir, resolve_log_dir
 
@@ -53,7 +62,7 @@ class LogPathTest(unittest.TestCase):
         )
 
     def test_repo_url_validation(self) -> None:
-        self.assertEqual(UiConfig().repo_url, "https://github.com/wanwubujichenchen/HongBao-Hunter")
+        self.assertEqual(UiConfig().repo_url, "https://github.com/wanwubujichenchen/Harvest")
         with self.assertRaises(ValidationError):
             UiConfig(repo_url="github.com/foo/bar")
         self.assertEqual(UiConfig(repo_url=" https://example.com/x ").repo_url, "https://example.com/x")
@@ -100,6 +109,120 @@ class PathsApiTest(unittest.TestCase):
         for url in ("file:///C:/Windows", "javascript:alert(1)", ""):
             result = self.api.open_url(url)
             self.assertFalse(result["ok"], url)
+
+
+class _FakeMigrationWorker:
+    def __init__(self) -> None:
+        self.paused = False
+        self.resumed = False
+        self.updated: Path | None = None
+        self.stopped = False
+
+    def is_alive(self) -> bool:
+        return not self.stopped
+
+    def pause(self) -> None:
+        self.paused = True
+
+    def wait_paused(self, _timeout: float) -> bool:
+        return True
+
+    def resume(self) -> None:
+        self.resumed = True
+
+    def update_log_dir(self, path: Path) -> None:
+        self.updated = Path(path)
+
+    def stop(self) -> None:
+        self.stopped = True
+
+    def join(self, _timeout: float | None = None) -> None:
+        pass
+
+
+class LogMigrationApiTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.config_path = self.root / "config.yaml"
+        self.old_dir = (self.root / "oldlogs").resolve()
+        self.new_dir = (self.root / "newlogs").resolve()
+        self.old_dir.mkdir(parents=True)
+        (self.old_dir / "events-20260101.jsonl").write_text(
+            '{"event":"one"}\n', encoding="utf-8"
+        )
+        (self.old_dir / "scheduler-20260101.jsonl").write_text(
+            '{"event":"two"}\n', encoding="utf-8"
+        )
+        config = Config(
+            session=SessionConfig(window_mode="independent_windows"),
+            logging=LoggingConfig(dir=str(self.old_dir)),
+        )
+        save_config(config, self.config_path)
+        self.api = DesktopApi(config, self.config_path)
+        self.worker = _FakeMigrationWorker()
+        self.api._worker = self.worker
+
+    def tearDown(self) -> None:
+        self.api._worker = None
+        self.api._shutdown()
+        self.tmp.cleanup()
+
+    def _wait_for(self, migration_id: str) -> dict:
+        deadline = time.monotonic() + 6
+        status: dict = {}
+        while time.monotonic() < deadline:
+            status = self.api.migration_status(migration_id)
+            if status.get("ok") and status.get("state") in ("done", "canceled", "error"):
+                return status
+            time.sleep(0.02)
+        self.fail(f"迁移超时: {status}")
+
+    def test_migrates_files_and_updates_config(self) -> None:
+        result = self.api.migrate_log_dir(str(self.new_dir))
+        self.assertTrue(result["ok"])
+        status = self._wait_for(result["migration_id"])
+        self.assertEqual(status["state"], "done")
+        self.assertEqual(status["progress"], 100)
+        self.assertTrue((self.new_dir / "events-20260101.jsonl").is_file())
+        self.assertTrue((self.new_dir / "scheduler-20260101.jsonl").is_file())
+        self.assertFalse((self.old_dir / "events-20260101.jsonl").exists())
+        self.assertEqual(self.worker.updated, self.new_dir)
+        self.assertTrue(self.worker.paused)
+        self.assertTrue(self.worker.resumed)
+        self.assertEqual(
+            load_config(self.config_path).logging.dir, str(self.new_dir)
+        )
+
+    def test_cancel_keeps_old_directory(self) -> None:
+        for index in range(20):
+            (self.old_dir / f"events-202601{index + 1:02d}.jsonl").write_text(
+                '{"event":"x"}\n', encoding="utf-8"
+            )
+        result = self.api.migrate_log_dir(str(self.new_dir))
+        self.assertTrue(result["ok"])
+        time.sleep(0.12)
+        self.assertTrue(
+            self.api.cancel_log_migration(result["migration_id"])["ok"]
+        )
+        status = self._wait_for(result["migration_id"])
+        self.assertEqual(status["state"], "canceled")
+        self.assertTrue((self.old_dir / "events-20260101.jsonl").exists())
+        self.assertEqual(
+            load_config(self.config_path).logging.dir, str(self.old_dir)
+        )
+        self.assertTrue(self.worker.resumed)
+        self.assertFalse((self.new_dir / "events-20260101.jsonl").exists())
+
+    def test_jsonl_logger_reopen(self) -> None:
+        first = (self.root / "first").resolve()
+        second = (self.root / "second").resolve()
+        logger = JsonlLogger(first, "run", "session")
+        logger.log("one")
+        logger.reopen(second)
+        logger.log("two")
+        self.assertIn('"event": "one"', next(first.glob("*.jsonl")).read_text("utf-8"))
+        self.assertIn('"event": "two"', next(second.glob("*.jsonl")).read_text("utf-8"))
 
 
 if __name__ == "__main__":

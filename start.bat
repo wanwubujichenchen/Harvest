@@ -21,7 +21,7 @@ if not "%~1"=="" (
 :menu
 cls
 echo ==============================
-echo   HongBao Hunter 红包猎手
+echo   Harvest 收成者
 echo ==============================
 echo   1. 图形界面（推荐）
 echo   2. 健康检查（不产生输入）

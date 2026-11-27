@@ -14,7 +14,7 @@ $indexes = @{
 }
 $indexUrl = $indexes[$Mirror]
 
-Write-Host "== HongBao Hunter 环境安装 =="
+Write-Host "== Harvest 环境安装 =="
 Write-Host "镜像源: $Mirror ($indexUrl)"
 
 $pyExe = $null
@@ -70,7 +70,7 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-& $venvPython -c "import uiautomation, webview, pystray, psutil, qqred; print('依赖校验通过，HongBao Hunter', qqred.__version__)"
+& $venvPython -c "import uiautomation, webview, pystray, psutil, qqred; print('依赖校验通过，Harvest', qqred.__version__)"
 if ($LASTEXITCODE -ne 0) {
     Write-Host "依赖校验失败。" -ForegroundColor Red
     exit 1

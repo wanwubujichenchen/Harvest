@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import copy
 import os
+import shutil
 import sqlite3
 import threading
+import time
 import uuid
 import webbrowser
 from collections import deque
@@ -45,6 +47,22 @@ class ApprovalSlot:
     done: threading.Event = field(default_factory=threading.Event)
 
 
+@dataclass
+class LogMigration:
+    id: str
+    old_dir: Path
+    new_dir: Path
+    cancel: threading.Event = field(default_factory=threading.Event)
+    lock: threading.RLock = field(default_factory=threading.RLock)
+    progress: int = 0
+    state: str = "running"  # running / done / canceled / error
+    message: str = ""
+
+
+class _MigrationCanceled(Exception):
+    pass
+
+
 def _candidate_payload(candidate: Candidate) -> dict[str, Any]:
     return {
         "group_name": candidate.group_name,
@@ -80,6 +98,8 @@ class DesktopApi:
         self._scheduler: RunScheduler | None = None
         self._scheduler_logger: JsonlLogger | None = None
         self._scheduler_log_date = ""
+        self._migration: LogMigration | None = None
+        self._migration_guard = threading.Lock()
         self._task_registered: bool | None = None
         self._task_sync_lock = threading.Lock()
         self._state: dict[str, Any] = {
@@ -297,6 +317,7 @@ class DesktopApi:
         if not self._task_sync_lock.acquire(blocking=False):
             return
         try:
+            windows_tasks.cleanup_legacy()
             config = self.config_snapshot()
             exists = windows_tasks.schedule_task_exists()
             self._task_registered = exists
@@ -690,14 +711,200 @@ class DesktopApi:
             return {"ok": False, "error": f"打开目录选择器失败: {exc}"}
         if not selected:
             return {"ok": False, "cancelled": True, "error": "已取消选择。"}
-        path = str(selected[0])
+        return {"ok": True, "log_dir": str(selected[0])}
+
+    # ---------- 日志目录迁移 ----------
+
+    def migrate_log_dir(self, new_dir: str) -> dict[str, Any]:
+        raw = (new_dir or "").strip()
+        if not raw:
+            return {"ok": False, "error": "日志目录不能为空。"}
+        path = Path(raw).expanduser()
+        if not path.is_absolute():
+            path = self.config_path.parent / path
+        path = path.resolve()
         config = self.config_snapshot()
-        config.logging.dir = path
-        result = self.save_config(config.model_dump(mode="json"))
-        if not result.get("ok"):
-            return result
-        result["log_dir"] = path
-        return result
+        old_dir = resolve_log_dir(config, self.config_path)
+        if path == old_dir:
+            return {
+                "ok": True,
+                "migration_id": "",
+                "progress": 100,
+                "no_change": True,
+                "message": "日志目录未改变。",
+            }
+        with self._migration_guard:
+            current = self._migration
+            if current is not None and current.state == "running":
+                return {"ok": False, "error": "已有日志迁移正在进行。"}
+            migration = LogMigration(
+                id=uuid.uuid4().hex[:10],
+                old_dir=old_dir,
+                new_dir=path,
+            )
+            self._migration = migration
+        threading.Thread(
+            target=self._run_log_migration,
+            args=(migration,),
+            name="qqred-log-migration",
+            daemon=True,
+        ).start()
+        return {
+            "ok": True,
+            "migration_id": migration.id,
+            "new_dir": str(path),
+        }
+
+    def migration_status(self, migration_id: str) -> dict[str, Any]:
+        with self._migration_guard:
+            migration = self._migration
+        if migration is None or migration.id != migration_id:
+            return {"ok": False, "error": "迁移任务不存在或已结束。"}
+        with migration.lock:
+            return {
+                "ok": True,
+                "id": migration.id,
+                "progress": migration.progress,
+                "state": migration.state,
+                "message": migration.message,
+                "new_dir": str(migration.new_dir),
+            }
+
+    def cancel_log_migration(self, migration_id: str) -> dict[str, Any]:
+        with self._migration_guard:
+            migration = self._migration
+        if migration is None or migration.id != migration_id:
+            return {"ok": False, "error": "迁移任务不存在或已结束。"}
+        migration.cancel.set()
+        return {"ok": True}
+
+    def _set_migration(
+        self,
+        migration: LogMigration,
+        progress: int | None = None,
+        state: str | None = None,
+        message: str | None = None,
+    ) -> None:
+        with migration.lock:
+            if progress is not None:
+                migration.progress = max(0, min(100, int(progress)))
+            if state is not None:
+                migration.state = state
+            if message is not None:
+                migration.message = message
+
+    @staticmethod
+    def _migration_log_files(directory: Path) -> list[Path]:
+        if not directory.is_dir():
+            return []
+        allowed = {".jsonl", ".log", ".txt"}
+        return sorted(
+            item
+            for item in directory.iterdir()
+            if item.is_file() and item.suffix.lower() in allowed
+        )
+
+    def _run_log_migration(self, migration: LogMigration) -> None:
+        worker = self._worker
+        running = bool(worker is not None and worker.is_alive())
+        paused = False
+        staging: Path | None = None
+        try:
+            self._set_migration(
+                migration, 2, "running", "正在准备迁移日志目录…"
+            )
+            if running and worker is not None:
+                worker.pause()
+                if not worker.wait_paused(10.0):
+                    worker.resume()
+                    raise RuntimeError("当前任务未能在 10 秒内暂停，请稍后重试。")
+                paused = True
+            if migration.cancel.is_set():
+                raise _MigrationCanceled
+
+            self._set_migration(migration, 5, "running", "正在迁移日志文件…")
+            new_dir = migration.new_dir
+            new_dir.mkdir(parents=True, exist_ok=True)
+            probe = new_dir / f".hb-write-{migration.id}"
+            probe.write_text("", encoding="utf-8")
+            probe.unlink()
+
+            files = self._migration_log_files(migration.old_dir)
+            staging = new_dir / f".hb-migration-{migration.id}"
+            staging.mkdir(parents=True, exist_ok=True)
+            total = max(1, len(files))
+            for index, source in enumerate(files):
+                if migration.cancel.is_set():
+                    raise _MigrationCanceled
+                shutil.copy2(source, staging / source.name)
+                self._set_migration(
+                    migration,
+                    6 + int(74 * (index + 1) / total),
+                    "running",
+                    "正在迁移日志文件…",
+                )
+                time.sleep(0.06)
+            if not files:
+                time.sleep(0.35)
+                self._set_migration(migration, 80, "running", "正在更新日志目录…")
+            if migration.cancel.is_set():
+                raise _MigrationCanceled
+
+            for staged in sorted(staging.iterdir()):
+                target = new_dir / staged.name
+                if target.exists():
+                    if target.suffix.lower() == ".jsonl":
+                        with staged.open("rb") as source, target.open("ab") as sink:
+                            shutil.copyfileobj(source, sink)
+                        staged.unlink()
+                    else:
+                        shutil.move(
+                            str(staged),
+                            str(
+                                new_dir
+                                / f"{staged.stem}.migrated-{migration.id}{staged.suffix}"
+                            ),
+                        )
+                else:
+                    shutil.move(str(staged), str(target))
+            shutil.rmtree(staging, ignore_errors=True)
+            staging = None
+
+            if migration.cancel.is_set():
+                raise _MigrationCanceled
+            self._set_migration(migration, 90, "running", "正在应用新日志目录…")
+            config = self.config_snapshot()
+            config.logging.dir = str(new_dir)
+            result = self.save_config(config.model_dump(mode="json"))
+            if not result.get("ok"):
+                raise RuntimeError(result.get("error") or "保存配置失败。")
+            if running and worker is not None and worker.is_alive():
+                worker.update_log_dir(new_dir)
+            # 迁移成功后移除旧目录中的日志副本，保持真正的“迁移”语义。
+            for source in files:
+                try:
+                    source.unlink()
+                except OSError:
+                    pass
+            if paused and worker is not None:
+                worker.resume()
+                paused = False
+            self._set_migration(migration, 100, "done", "日志目录迁移完成。")
+            self._push_line(f"[日志] 日志目录已迁移到 {new_dir}")
+        except _MigrationCanceled:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            if paused and worker is not None:
+                worker.resume()
+            self._set_migration(migration, 0, "canceled", "已取消日志目录迁移。")
+            self._push_line("[日志] 已取消日志目录迁移，日志目录未修改。")
+        except Exception as exc:
+            if staging is not None:
+                shutil.rmtree(staging, ignore_errors=True)
+            if paused and worker is not None:
+                worker.resume()
+            self._set_migration(migration, 0, "error", str(exc))
+            self._push_line(f"[日志] 日志目录迁移失败：{exc}")
 
     def open_log_dir(self) -> dict[str, Any]:
         config = self.config_snapshot()
@@ -733,13 +940,18 @@ class DesktopApi:
         self._quitting = True
 
         def _shutdown() -> None:
+            # 留出时间让 JS API 的返回值送达前端，避免窗口在桥接调用完成前被销毁。
+            time.sleep(0.18)
             if close_qq:
                 try:
                     terminate_qq()
                 except Exception:
                     pass
             if self._on_quit is not None:
-                self._on_quit()
+                try:
+                    self._on_quit()
+                except Exception:
+                    pass
 
         threading.Thread(target=_shutdown, daemon=True).start()
         return {"ok": True, "close_qq": bool(close_qq)}

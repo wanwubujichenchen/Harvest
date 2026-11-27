@@ -381,10 +381,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> int:
-    try:
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
-    except Exception:
-        pass
+    reconfigure = getattr(sys.stdout, "reconfigure", None)
+    if callable(reconfigure):
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
 
     args = parse_args()
     if not args.process_name:
@@ -410,16 +412,19 @@ def main() -> int:
         return 2
     print(f"已选择: pid={selected.ProcessId} hwnd={int(selected.NativeWindowHandle):#x} title={selected.Name!r}")
 
+    target = selected
     interactive = not args.once and sys.stdin.isatty()
     sequence = 1
     while True:
         if args.focus:
             try:
-                hwnd = int(selected.NativeWindowHandle)
-                selected.SetFocus()
+                hwnd = int(target.NativeWindowHandle)
+                target.SetFocus()
                 time.sleep(max(0, args.settle_ms) / 1000)
                 # 重新从句柄创建控件，避免沿用聚焦前的 UIA 缓存。
-                selected = auto.ControlFromHandle(hwnd)
+                refreshed = auto.ControlFromHandle(hwnd)
+                if refreshed is not None:
+                    target = refreshed
                 foreground = auto.GetForegroundControl()
                 print(
                     f"已聚焦目标窗口，等待 {args.settle_ms}ms 让虚拟列表暴露消息行；"
@@ -427,7 +432,7 @@ def main() -> int:
                 )
             except Exception as exc:
                 print(f"聚焦失败：{type(exc).__name__}: {exc}")
-        dump_window(selected, args, out_dir, sequence)
+        dump_window(target, args, out_dir, sequence)
         sequence += 1
         if not interactive:
             break

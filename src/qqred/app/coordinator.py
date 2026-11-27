@@ -8,7 +8,6 @@ import threading
 import time
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import Path
 from typing import Callable
 
 from qqred.adapters.jsonl_log import JsonlLogger
@@ -131,6 +130,9 @@ class ObserveRunner:
         self._reporter = reporter or print
         self.approver = approver
         self._stop = threading.Event()
+        self._resume = threading.Event()
+        self._resume.set()
+        self._paused = threading.Event()
         self._last_scroll_at = 0.0
         self._last_bottom_log = 0.0
         self._restore_hwnd: int | None = None
@@ -158,6 +160,28 @@ class ObserveRunner:
     def stop(self) -> None:
         """请求停止；循环在下一次检查点退出，供 GUI 停止按钮使用。"""
         self._stop.set()
+
+    def pause(self) -> None:
+        """请求暂停；运行线程会完成当前安全单元后在检查点停住。"""
+        self._resume.clear()
+
+    def resume(self) -> None:
+        self._resume.set()
+
+    def wait_paused(self, timeout: float) -> bool:
+        return self._paused.wait(max(0.0, timeout))
+
+    def _checkpoint(self) -> None:
+        """日志迁移等操作的安全暂停点。"""
+        if self._resume.is_set():
+            return
+        self._paused.set()
+        try:
+            while not self._resume.wait(0.2):
+                if self._stop.is_set():
+                    return
+        finally:
+            self._paused.clear()
 
     def _report(self, message: str = "") -> None:
         self._reporter(message)
@@ -588,10 +612,12 @@ class ObserveRunner:
         count = self._pending_scans
         if count <= 0:
             return
-        try:
-            self.grab_runner.store.increment_scan(self.run_id, count)
-        except Exception:
-            pass
+        runner = self.grab_runner
+        if runner is not None:
+            try:
+                runner.store.increment_scan(self.run_id, count)
+            except Exception:
+                pass
         self._pending_scans = 0
         self._last_scan_flush = time.monotonic()
 
@@ -664,6 +690,9 @@ class ObserveRunner:
         detected = True
         try:
             while not self._stop.is_set():
+                self._checkpoint()
+                if self._stop.is_set():
+                    break
                 if (
                     duration_seconds is not None
                     and time.monotonic() - started >= duration_seconds
@@ -702,6 +731,7 @@ class ObserveRunner:
                     continue
 
                 for window in windows:
+                    self._checkpoint()
                     if self._stop.is_set():
                         break
                     self.window = window
@@ -951,6 +981,9 @@ class ObserveRunner:
         deferred_count = 0
         try:
             while not self._stop.is_set():
+                self._checkpoint()
+                if self._stop.is_set():
+                    break
                 if duration_seconds is not None and time.monotonic() - started >= duration_seconds:
                     break
                 if self.config.app.mode == "automatic" and self.logger.failed:

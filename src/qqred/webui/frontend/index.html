@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HongBao Hunter · 红包猎手</title>
+  <title>Harvest · 收成者</title>
   <script>
     try {
       if (localStorage.getItem("hb-layout") === "plus") {
@@ -45,8 +45,8 @@
       </article>
       <article class="readout readout-amount">
         <div class="readout-head">
-          <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
-          <span id="plusActionKicker" class="plus-action-kicker">READY / ARMED</span>
+          <span class="readout-label"><span class="en">YIELD</span>本次收成</span>
+          <span id="plusActionKicker" class="plus-action-kicker">READY / IDLE</span>
         </div>
         <strong id="statsText">0 次 / 0.00 元</strong>
         <button id="plusActionBtn" class="plus-action" type="button" aria-label="开始运行">
@@ -56,7 +56,7 @@
         </button>
       </article>
       <article class="readout readout-schedule">
-        <span class="readout-label"><span class="en">SCHEDULE</span>定时</span>
+        <span class="readout-label"><span class="en">SCHEDULE</span>定时计划</span>
         <strong id="scheduleText">未启用</strong>
       </article>
     </section>
@@ -72,6 +72,10 @@
       <button class="tab" type="button" data-tab="stats">统计<small>STATS</small></button>
       <button class="tab" type="button" data-tab="config">配置<small>CONFIG</small></button>
       <button class="tab" type="button" data-tab="settings">设置<small>SETTINGS</small></button>
+      <div id="configApplyNotice" class="config-notice" role="status" aria-live="polite">
+        <span class="config-notice-text">当前配置更改将于下次任务开始时生效，可于 [设置-配置生效时机] 更改为立即生效。</span>
+        <button id="configApplyNoticeClose" class="config-notice-close" type="button" aria-label="关闭提示">×</button>
+      </div>
     </nav>
 
     <section id="panel-log" class="panel active">
@@ -97,8 +101,10 @@
         <span id="previewBadge" class="badge hidden">浏览器预览模式</span>
         <span id="logHint" class="toolbar-hint"></span>
       </div>
-      <div id="log" class="log" role="log" aria-live="polite"></div>
-      <canvas id="logSignal" class="log-signal" width="112" height="8" aria-hidden="true"></canvas>
+      <div class="log-shell">
+        <canvas id="logFireworks" class="log-fireworks" aria-hidden="true"></canvas>
+        <div id="log" class="log" role="log" aria-live="polite"></div>
+      </div>
     </section>
 
     <section id="panel-stats" class="panel">
@@ -154,6 +160,62 @@
 
     <section id="panel-config" class="panel">
       <form id="configForm" class="config-form ef-form" autocomplete="off">
+        <fieldset class="card">
+          <legend><span class="legend-en">POLICY</span>策略</legend>
+          <div class="form-grid">
+            <div class="form-row span2">
+              <span class="field-label">红包类型</span>
+              <div class="check-row">
+                <label class="check"><input id="typeNormal" type="checkbox"> 普通红包</label>
+                <label class="check"><input id="typeLucky" type="checkbox"> 拼手气红包</label>
+                <label class="check"><input id="skipSelf" type="checkbox"> 跳过自己发的红包</label>
+              </div>
+            </div>
+            <label>领取冷却（秒）<input id="cooldown" type="number" min="1" max="3600" step="1"><small id="cooldownError" class="field-error" aria-live="polite"></small></label>
+            <label>每小时上限（次）<input id="maxHour" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxHourError" class="field-error" aria-live="polite"></small></label>
+            <label>每日上限（次）<input id="maxDay" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxDayError" class="field-error" aria-live="polite"></small></label>
+            <div class="form-row">
+              <span class="field-label">静默时段</span>
+              <div class="time-range">
+                <div class="time-field"><span class="time-control is-empty" data-hint="开始时间"><input id="quietStart" class="time-input" type="time" step="60" aria-label="静默开始时间"></span></div>
+                <span class="range-arrow" aria-hidden="true"></span>
+                <div class="time-field"><span class="time-input-wrap"><span class="time-control is-empty" data-hint="结束时间"><input id="quietEnd" class="time-input" type="time" step="60" aria-label="静默结束时间"></span><span id="quietCrossBadge" class="cross-day-badge hidden">+1</span></span></div>
+                <button id="saveQuietBtn" class="ef-btn small" type="button">保存</button>
+                <button id="clearQuietBtn" class="ef-btn small" type="button">清除</button>
+              </div>
+              <small id="quietSaveStatus" class="quiet-save-status" role="status" aria-live="polite"></small>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend><span class="legend-en">SENSING</span>感知与动作</legend>
+          <div class="form-grid">
+            <label>只处理最后（行）<input id="freshRows" type="number" min="1" max="50" step="1"></label>
+            <div class="form-row">
+              <span class="field-label">动作选项</span>
+              <div class="check-row column">
+                <label class="check"><input id="scrollBottom" type="checkbox"> 列表离开底部时向下滚回末尾</label>
+                <label class="check"><input id="restoreForeground" type="checkbox"> 领取后归还原前台窗口</label>
+              </div>
+            </div>
+            <div class="form-row span2">
+              <span class="field-label">数据目录</span>
+              <div class="input-row">
+                <input id="dataDirText" type="text" readonly title="存放尝试库与默认日志的目录，仅支持查看">
+                <button id="openDataDirBtn" class="ef-btn small" type="button">打开目录</button>
+              </div>
+            </div>
+            <div class="form-row span2">
+              <span class="field-label">概览动画</span>
+              <div class="segmented" id="pacmanModeChoice">
+                <button type="button" class="segment active" data-pacman="small">小吃豆人</button>
+                <button type="button" class="segment" data-pacman="large">大吃豆人</button>
+              </div>
+            </div>
+          </div>
+        </fieldset>
+
         <fieldset class="card" id="scheduleCard">
           <legend><span class="legend-en">SCHEDULE</span>定时计划</legend>
           <div class="form-grid">
@@ -176,7 +238,8 @@
                   <span class="field-label">时间段列表</span>
                   <div id="scheduleRangeList" class="range-list"></div>
                   <div class="range-list-actions">
-                    <button id="addScheduleRangeBtn" class="ef-btn small" type="button">+ 添加时间段</button>
+                    <button id="addScheduleRangeBtn" class="ef-btn small" type="button">＋ 新增时间段</button>
+                    <span id="scheduleBatchHint" class="inline-hint" role="status"></span>
                   </div>
                 </div>
                 <label class="check span2"><input id="scheduleStopManual" type="checkbox"> 时间段结束后强制停止手动启动的运行</label>
@@ -184,51 +247,6 @@
                 <small id="scheduleTaskHint" class="hint">任务计划状态读取中…</small>
               </div>
               <div class="section-mask" aria-hidden="true"><span>启用定时计划后可编辑</span></div>
-            </div>
-          </div>
-        </fieldset>
-
-        <fieldset class="card">
-          <legend><span class="legend-en">POLICY</span>策略</legend>
-          <div class="form-grid">
-            <div class="form-row span2">
-              <span class="field-label">红包类型</span>
-              <div class="check-row">
-                <label class="check"><input id="typeNormal" type="checkbox"> 普通红包</label>
-                <label class="check"><input id="typeLucky" type="checkbox"> 拼手气红包</label>
-                <label class="check"><input id="skipSelf" type="checkbox"> 跳过自己发的红包</label>
-              </div>
-            </div>
-            <label>领取冷却（秒）<input id="cooldown" type="number" min="1" max="3600" step="1"><small id="cooldownError" class="field-error" aria-live="polite"></small></label>
-            <label>每小时上限（次）<input id="maxHour" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxHourError" class="field-error" aria-live="polite"></small></label>
-            <label>每日上限（次）<input id="maxDay" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxDayError" class="field-error" aria-live="polite"></small></label>
-            <div class="form-row">
-              <span class="field-label">静默时段</span>
-              <div class="time-range">
-                <label class="time-field"><span>开始</span><input id="quietStart" type="time" step="60"></label>
-                <span class="range-arrow">→</span>
-                <label class="time-field"><span>结束</span><span class="time-input-wrap"><input id="quietEnd" type="time" step="60"><span id="quietCrossBadge" class="cross-day-badge hidden">+1</span></span></label>
-                <button id="clearQuietBtn" class="ef-btn small" type="button">清除</button>
-              </div>
-              <small id="quietHoursError" class="field-error" aria-live="polite"></small>
-            </div>
-          </div>
-        </fieldset>
-
-        <fieldset class="card">
-          <legend><span class="legend-en">SENSING</span>感知与动作</legend>
-          <div class="form-grid">
-            <label>只处理最后（行）<input id="freshRows" type="number" min="1" max="50" step="1"></label>
-            <div class="form-row">
-              <span class="field-label">动作选项</span>
-              <div class="check-row column">
-                <label class="check"><input id="scrollBottom" type="checkbox"> 列表离开底部时向下滚回末尾</label>
-                <label class="check"><input id="restoreForeground" type="checkbox"> 领取后归还原前台窗口</label>
-              </div>
-            </div>
-            <div class="form-row span2">
-              <span class="field-label">数据目录</span>
-              <code id="dataDirText" class="path">-</code>
             </div>
           </div>
         </fieldset>
@@ -275,10 +293,9 @@
           <div class="form-grid">
             <label>配置生效时机
               <select id="configApplyMode">
-                <option value="next_run">下次运行生效</option>
                 <option value="immediate">实时生效</option>
+                <option value="next_run">下次任务运行时生效</option>
               </select>
-              <small class="hint">选择实时生效时，若新添加、修改、删除的时间段覆盖到了当前时刻，系统立即切换运行状态。</small>
             </label>
           </div>
         </fieldset>
@@ -286,11 +303,8 @@
         <fieldset class="card">
           <legend><span class="legend-en">STARTUP</span>开机自启</legend>
           <div class="form-grid">
-            <label class="check span2"><input id="startupEnabled" type="checkbox"> 开机自动启动 HongBao Hunter（静默到托盘）</label>
+            <label class="check span2"><input id="startupEnabled" type="checkbox"> 开机自动启动 Harvest（静默到托盘）</label>
             <label class="check span2"><input id="startupLaunchQq" type="checkbox"> 开机自启时同时拉起 QQ（带辅助功能参数）</label>
-            <div class="form-row span2">
-              <small id="startupStatusText" class="hint">源码运行不会写入注册表；打包后立即生效。</small>
-            </div>
           </div>
         </fieldset>
 
@@ -299,11 +313,13 @@
           <div class="form-grid">
             <div class="form-row span2">
               <span class="field-label">布局</span>
-              <div class="segmented" id="layoutChoice">
-                <button type="button" class="segment active" data-layout="standard">标准</button>
-                <button type="button" class="segment" data-layout="plus">PLUS_UI · 聚焦</button>
+              <div class="input-row">
+                <div class="segmented" id="layoutChoice">
+                  <button type="button" class="segment active" data-layout="standard">标准</button>
+                  <button type="button" class="segment" data-layout="plus">PLUS-UI · 聚焦</button>
+                </div>
+                <span id="layoutRestartHint" class="layout-restart-hint" role="status">应用重启后生效</span>
               </div>
-              <small class="hint">切换布局需要重启应用。PLUS_UI 将“本次成功”放大为开始/停止卡，右侧 2×2 展示运行状态、定时、群窗口与最近扫描。</small>
             </div>
           </div>
         </fieldset>
@@ -314,25 +330,17 @@
             <div class="form-row span2">
               <label for="logDir">运行日志目录</label>
               <div class="input-row">
-                <input id="logDir" type="text" placeholder="留空则使用数据目录">
-                <button id="chooseLogDirBtn" class="ef-btn small" type="button">选择目录</button>
+                <input id="logDir" class="path-picker" type="text" readonly placeholder="点击选择目录">
                 <button id="openLogDirBtn" class="ef-btn small" type="button">打开目录</button>
               </div>
-              <small id="logDirHint" class="hint">下一次运行生效；不会迁移旧日志。</small>
+              <small id="logDirHint" class="hint">更新目录后，会立即进行日志迁移，期间将暂时中断运行中任务，迁移完成后恢复。</small>
             </div>
             <div class="form-row span2">
               <label for="repoUrl">仓库地址</label>
               <div class="input-row">
-                <input id="repoUrl" type="text" placeholder="https://github.com/...">
+                <input id="repoUrl" type="text" readonly>
+                <button id="copyRepoBtn" class="ef-btn small" type="button">复制地址</button>
                 <button id="openRepoBtn" class="ef-btn small" type="button">打开仓库</button>
-                <button id="openIssuesBtn" class="ef-btn small" type="button">联系我们</button>
-              </div>
-              <small class="hint">“联系我们”使用仓库的 Issues 页面；需要浏览器已登录 GitHub。</small>
-            </div>
-            <div class="form-row span2">
-              <div class="input-row">
-                <button id="quitAppBtn" class="ef-btn small" type="button">退出程序…</button>
-                <span class="hint">关闭窗口会按“界面与退出”中的设置处理。</span>
               </div>
             </div>
           </div>
@@ -364,15 +372,15 @@
   </div>
 
   <div id="exitModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="exitTitle">
-    <div class="modal-card">
-      <h2 id="exitTitle">退出 HongBao Hunter</h2>
-      <p id="exitMessage" class="modal-message"></p>
-      <label class="check"><input id="exitCloseQq" type="checkbox"> 退出时同时关闭 QQ</label>
-      <label class="check"><input id="exitRemember" type="checkbox"> 以后不再提醒（按本次选择处理）</label>
-      <div class="modal-actions">
-        <button id="exitCancelBtn" class="ef-btn" type="button">取消</button>
-        <button id="exitTrayBtn" class="ef-btn" type="button">最小化到托盘</button>
-        <button id="exitQuitBtn" class="ef-btn go" type="button">退出程序</button>
+    <div class="modal-card exit-card">
+      <h2 id="exitTitle">是否退出 Harvest？</h2>
+      <div class="exit-footer">
+        <label class="check"><input id="exitRemember" type="checkbox"> 记住选择，不再提示</label>
+        <div class="modal-actions">
+          <button id="exitCancelBtn" class="ef-btn" type="button">取消</button>
+          <button id="exitTrayBtn" class="ef-btn" type="button">最小化到托盘</button>
+          <button id="exitQuitBtn" class="ef-btn go" type="button">退出程序</button>
+        </div>
       </div>
     </div>
   </div>
@@ -389,6 +397,21 @@
         <button id="confirmCancel" class="ef-btn" type="button">取消</button>
         <button id="confirmOk" class="ef-btn go" type="button">确定</button>
       </div>
+    </div>
+  </div>
+
+  <div id="migrationModal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="migrationTitle">
+    <div class="modal-card migration-card">
+      <div class="migration-head">
+        <h2 id="migrationTitle">正在迁移日志目录</h2>
+        <button id="migrationCloseBtn" class="migration-close" type="button" aria-label="取消日志迁移">×</button>
+      </div>
+      <p id="migrationMessage" class="modal-message">正在准备迁移…</p>
+      <div id="migrationBar" class="migration-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+        <div id="migrationFill" class="migration-fill"></div>
+        <span id="migrationPercent" class="migration-percent">0%</span>
+      </div>
+      <p class="hint migration-hint">目录迁移中，提前关闭进度条则不会修改日志目录</p>
     </div>
   </div>
 

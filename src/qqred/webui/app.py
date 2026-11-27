@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import ctypes
+import os
 import sys
 import tempfile
 import threading
@@ -38,8 +39,18 @@ def message_box(title: str, text: str, *, error: bool = False) -> None:
     ctypes.windll.user32.MessageBoxW(None, text, title, flags)
 
 
+def set_app_user_model_id() -> None:
+    """独立 AppUserModelID，让任务栏使用窗口图标而不是 python.exe 的图标。"""
+    try:
+        ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+            "Wanwubujichenchen.Harvest"
+        )
+    except Exception:
+        pass
+
+
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description="HongBao Hunter 图形界面（WebUI）")
+    parser = argparse.ArgumentParser(description="Harvest 图形界面（WebUI）")
     parser.add_argument(
         "--config", default=None, help="配置文件路径，默认取程序目录下 config.yaml"
     )
@@ -50,7 +61,7 @@ def parse_args() -> argparse.Namespace:
         help="由开机自启或任务计划拉起：静默启动到托盘并执行定时计划",
     )
     parser.add_argument(
-        "--version", action="version", version=f"HongBao Hunter {__version__}"
+        "--version", action="version", version=f"Harvest {__version__}"
     )
     return parser.parse_args()
 
@@ -115,6 +126,9 @@ def apply_titlebar_theme(hwnd: int) -> None:
 
 class TrayController:
     def __init__(self, api: DesktopApi, window: webview.Window) -> None:
+        # 托盘依赖可选的 pystray：在构造函数内导入，避免模块级 Optional 类型。
+        import pystray
+
         self.api = api
         self.window = window
         self._hint_shown = False
@@ -126,9 +140,9 @@ class TrayController:
             pystray.MenuItem("退出", self.quit),
         )
         self.icon = pystray.Icon(
-            "HongBaoHunter",
+            "Harvest",
             app_image(64),
-            "HongBao Hunter · 红包猎手",
+            "Harvest · 收成者",
             menu,
         )
         threading.Thread(target=self.icon.run, name="qqred-tray", daemon=True).start()
@@ -161,7 +175,7 @@ class TrayController:
         if self._hint_shown:
             return
         self._hint_shown = True
-        self.notify("HongBao Hunter", "程序仍在托盘运行；右键托盘图标可退出。")
+        self.notify("Harvest", "程序仍在托盘运行；右键托盘图标可退出。")
 
     def stop_icon(self) -> None:
         try:
@@ -179,8 +193,11 @@ class DesktopApp:
         self.api = DesktopApi(config, config_path, on_quit=self.quit)
         self.window: webview.Window | None = None
         self.tray: TrayController | None = None
+        self._exit_prompt_pending = False
+        self._exit_watchdog_seconds = 8.0
 
     def run(self, *, debug: bool = False) -> int:
+        set_app_user_model_id()
         index = frontend_index()
         if not index.is_file():
             message_box("启动失败", f"前端资源缺失：{index}", error=True)
@@ -191,13 +208,13 @@ class DesktopApp:
         height = min(760, max(500, height_screen - 120))
         x = max(0, (width_screen - width) // 2)
         y = max(0, (height_screen - height) // 2)
-        icon_path = ensure_ico(Path(tempfile.gettempdir()) / "moneycliker.ico")
+        icon_path = ensure_ico(Path(tempfile.gettempdir()) / "harvest.ico")
         # 开机自启/任务计划拉起时隐藏主窗口；托盘不可用时仍显示窗口，
         # 避免出现无法唤出的隐藏进程。
         hidden = self.autostart and pystray is not None
 
-        self.window = webview.create_window(
-            f"HongBao Hunter · 红包猎手 v{__version__}",
+        window = webview.create_window(
+            f"Harvest · 收成者 v{__version__}",
             url=index.as_uri(),
             js_api=self.api,
             width=width,
@@ -209,13 +226,17 @@ class DesktopApp:
             text_select=True,
             hidden=hidden,
         )
-        self.api._attach_window(self.window)
-        self.window.events.closing += self._on_closing
-        self.window.events.loaded += self._on_loaded
+        if window is None:
+            message_box("启动失败", "窗口创建失败，请检查 WebView2 运行库。", error=True)
+            return 2
+        self.window = window
+        self.api._attach_window(window)
+        window.events.closing += self._on_closing
+        window.events.loaded += self._on_loaded
 
         if pystray is not None:
             try:
-                self.tray = TrayController(self.api, self.window)
+                self.tray = TrayController(self.api, window)
             except Exception:
                 self.tray = None
 
@@ -226,9 +247,15 @@ class DesktopApp:
             ).start()
 
         webview.start(debug=debug, icon=str(icon_path))
-        self.api._shutdown()
+        try:
+            self.api._shutdown()
+        except Exception:
+            pass
         if self.tray is not None:
-            self.tray.stop_icon()
+            try:
+                self.tray.stop_icon()
+            except Exception:
+                pass
         return 0
 
     def _on_loaded(self, *_args) -> None:
@@ -237,15 +264,23 @@ class DesktopApp:
         timer.daemon = True
         timer.start()
 
+    def _native_handle(self) -> int:
+        try:
+            window = self.window
+            native = getattr(window, "native", None)
+            handle = getattr(native, "Handle", None) if native is not None else None
+            if handle is None:
+                return 0
+            return int(handle.ToInt64() if hasattr(handle, "ToInt64") else handle)
+        except Exception:
+            return 0
+
     def _apply_titlebar_theme(self) -> None:
-        window = self.window
-        native = getattr(window, "native", None)
-        handle = getattr(native, "Handle", None) if native is not None else None
-        if handle is None:
+        hwnd = self._native_handle()
+        if not hwnd:
             return
         try:
-            hwnd = handle.ToInt64() if hasattr(handle, "ToInt64") else int(handle)
-            apply_titlebar_theme(int(hwnd))
+            apply_titlebar_theme(hwnd)
         except Exception:
             pass
 
@@ -281,35 +316,93 @@ class DesktopApp:
     def _on_closing(self) -> bool:
         if self.quitting or self.tray is None:
             return True
-        # 关闭窗口交给前端按“显示关闭退出弹窗”设置处理，而不是无条件隐藏。
+        # 关闭窗口交给前端按“显示关闭退出弹窗”设置处理。
+        # 不能在 FormClosing 回调里同步调用 evaluate_js：该调用会阻塞 UI 线程
+        # 等待一个必须由 UI 线程执行的 WebView2 回调，造成关闭时死锁。
+        if not self._exit_prompt_pending:
+            self._exit_prompt_pending = True
+            threading.Thread(
+                target=self._request_exit_prompt,
+                name="qqred-exit-prompt",
+                daemon=True,
+            ).start()
+        return False
+
+    def _request_exit_prompt(self) -> None:
+        window = self.window
+        if window is None:
+            return
+        shown = False
         try:
-            handled = self.window.evaluate_js(
-                "Boolean(window.hbRequestExit) && (window.hbRequestExit(), true)"
+            shown = bool(
+                window.evaluate_js(
+                    "Boolean(window.hbRequestExit) && (window.hbRequestExit(), true)"
+                )
             )
-            if handled:
-                return False
+        except Exception:
+            shown = False
+        finally:
+            self._exit_prompt_pending = False
+        if shown:
+            return
+        # 前端尚未就绪时退回托盘，避免窗口既无法关闭也无法隐藏。
+        try:
+            window.hide()
         except Exception:
             pass
-        try:
-            self.window.hide()
-        except Exception:
-            return True
-        self.tray.hint_once()
-        return False
+        if self.tray is not None:
+            self.tray.hint_once()
 
     def quit(self) -> None:
         if self.quitting:
             return
         self.quitting = True
-        self.api._shutdown()
+        # 兜底看门狗：窗口/WebView2 关闭链路异常时也必须让进程退出。
+        seconds = getattr(self, "_exit_watchdog_seconds", None)
+        if seconds:
+            watchdog = threading.Timer(float(seconds), self._force_exit)
+            watchdog.daemon = True
+            watchdog.start()
+        try:
+            self.api._shutdown()
+        except Exception:
+            pass
         if self.tray is not None:
-            self.tray.stop_icon()
-        window = self.window
-        if window is not None:
             try:
-                window.destroy()
+                self.tray.stop_icon()
             except Exception:
                 pass
+        self._close_window()
+
+    @staticmethod
+    def _force_exit() -> None:
+        os._exit(0)
+
+    def _close_window(self) -> None:
+        window = self.window
+        if window is None:
+            return
+        hwnd = self._native_handle()
+        if hwnd:
+            try:
+                from ctypes import wintypes
+
+                post = ctypes.windll.user32.PostMessageW
+                post.argtypes = [
+                    wintypes.HWND,
+                    wintypes.UINT,
+                    wintypes.WPARAM,
+                    wintypes.LPARAM,
+                ]
+                post.restype = wintypes.BOOL
+                if post(hwnd, 0x0010, 0, 0):  # WM_CLOSE
+                    return
+            except Exception:
+                pass
+        try:
+            window.destroy()
+        except Exception:
+            self._force_exit()
 
 
 def main() -> int:
@@ -321,7 +414,7 @@ def main() -> int:
         if args.autostart:
             # 已有一个实例在运行，任务计划/开机自启不需要再弹窗。
             return 0
-        message_box("已在运行", "HongBao Hunter 图形界面已经启动。")
+        message_box("已在运行", "Harvest 图形界面已经启动。")
         return 1
     except OSError as exc:
         message_box("启动失败", f"单实例检查失败：{exc}", error=True)

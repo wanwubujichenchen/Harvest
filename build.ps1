@@ -20,7 +20,7 @@ if (-not (Test-Path $venvPython)) {
     exit 1
 }
 
-Write-Host "== 构建 HongBao Hunter 便携 exe =="
+Write-Host "== 构建 Harvest 便携 exe =="
 Write-Host "镜像源: $Mirror"
 & $venvPython -m pip install -e ".[webui,build]" --index-url $indexUrl --disable-pip-version-check
 
@@ -31,9 +31,9 @@ if ($LASTEXITCODE -ne 0) {
     exit 1
 }
 
-$exe = Join-Path $PSScriptRoot "dist\HongBaoHunter.exe"
+$exe = Join-Path $PSScriptRoot "dist\Harvest.exe"
 if (-not (Test-Path $exe)) {
-    Write-Host "未生成 dist\HongBaoHunter.exe。" -ForegroundColor Red
+    Write-Host "未生成 dist\Harvest.exe。" -ForegroundColor Red
     exit 1
 }
 
@@ -44,4 +44,4 @@ if (-not (Test-Path $distConfig)) {
 
 Write-Host ""
 Write-Host "构建完成：$exe" -ForegroundColor Green
-Write-Host "将 dist\HongBaoHunter.exe 与 dist\config.yaml 放在同一目录即可便携运行。"
+Write-Host "将 dist\Harvest.exe 与 dist\config.yaml 放在同一目录即可便携运行。"

@@ -215,10 +215,11 @@ class UiConfig(BaseModel):
     exit_default_action: Literal["tray", "quit"] = "quit"
     exit_close_qq: bool = False
     clear_log_on_run: bool = False
-    repo_url: str = "https://github.com/wanwubujichenchen/HongBao-Hunter"
+    repo_url: str = "https://github.com/wanwubujichenchen/Harvest"
     layout: Literal["standard", "plus"] = "standard"
-    # 配置生效时机：immediate 立即应用到调度；next_run 当前运行结束后再采用新计划。
-    config_apply_mode: Literal["immediate", "next_run"] = "next_run"
+    # 配置生效时机：immediate 立即应用到调度；next_run 当前任务结束后再采用新计划。
+    config_apply_mode: Literal["immediate", "next_run"] = "immediate"
+    pacman_mode: Literal["small", "large"] = "small"
 
     @field_validator("repo_url")
     @classmethod

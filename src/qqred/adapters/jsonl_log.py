@@ -26,6 +26,15 @@ class JsonlLogger:
         stamp = datetime.now().strftime("%Y%m%d")
         self.path = self.data_dir / f"events-{stamp}.jsonl"
 
+    def reopen(self, data_dir: Path) -> None:
+        """切换日志目录（迁移期间由暂停中的运行线程调用）。"""
+        target = Path(data_dir)
+        target.mkdir(parents=True, exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d")
+        self.data_dir = target
+        self.path = target / f"events-{stamp}.jsonl"
+        self.failed = False
+
     def log(self, event: str, **fields: Any) -> None:
         record = {
             "ts": datetime.now().astimezone().isoformat(timespec="milliseconds"),

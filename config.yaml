@@ -25,10 +25,9 @@ policy:
   - lucky
   skip_self: false
   cooldown_seconds: 3
-  max_actions_per_hour: 0
+  max_actions_per_hour: 1
   max_actions_per_day: 0
-  quiet_hours:
-  - 23:30-07:30
+  quiet_hours: []
   candidate_ttl_seconds: 600
   min_confidence: 0.98
   allow_automatic: true
@@ -38,7 +37,7 @@ perception:
   focus_before_scan: true
   focus_settle_ms: 1200
   pause_on_user_active: true
-  fresh_row_window: 3
+  fresh_row_window: 4
   bottom_tolerance_px: 2
 action:
   activate_timeout_ms: 1000
@@ -60,9 +59,10 @@ ui:
   exit_default_action: quit
   exit_close_qq: false
   clear_log_on_run: false
-  repo_url: https://github.com/wanwubujichenchen/HongBao-Hunter
+  repo_url: https://github.com/wanwubujichenchen/Harvest
   layout: plus
   config_apply_mode: next_run
+  pacman_mode: large
 logging:
   dir: ''
 schedule:
@@ -75,9 +75,8 @@ schedule:
   - 5
   - 6
   - 7
-  ranges:
-  - 22:40-22:41
-  stop_manual: false
+  ranges: []
+  stop_manual: true
   run_when_closed: true
 startup:
   enabled: false

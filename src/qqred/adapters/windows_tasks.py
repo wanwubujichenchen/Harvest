@@ -11,9 +11,11 @@ from xml.sax.saxutils import escape
 
 from qqred.domain.schedule import normalize_days, parse_range
 
-TASK_NAME = "HongBaoHunter-Schedule"
+TASK_NAME = "Harvest-Schedule"
+LEGACY_TASK_NAME = "HongBaoHunter-Schedule"
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
-RUN_VALUE = "HongBaoHunter"
+RUN_VALUE = "Harvest"
+LEGACY_RUN_VALUE = "HongBaoHunter"
 AUTOSTART_ARGUMENT = "--autostart"
 
 _CREATE_NO_WINDOW = 0x08000000
@@ -103,7 +105,7 @@ def build_task_xml(
         '<?xml version="1.0" encoding="UTF-16"?>\n'
         '<Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
-        "    <Description>HongBao Hunter 定时运行：按计划拉起程序。</Description>\n"
+        "    <Description>Harvest 定时运行：按计划拉起程序。</Description>\n"
         "  </RegistrationInfo>\n"
         "  <Triggers>\n"
         f"{chr(10).join(triggers)}\n"
@@ -150,13 +152,13 @@ def register_schedule_task(days: list[int], ranges: list[str]) -> dict:
         return {
             "ok": False,
             "code": "not_packaged",
-            "error": "源码运行不注册任务计划；请使用打包后的 HongBaoHunter.exe。",
+            "error": "源码运行不注册任务计划；请使用打包后的 Harvest.exe。",
         }
     try:
         xml_text = build_task_xml(days, ranges, exe)
     except ValueError as exc:
         return {"ok": False, "error": str(exc)}
-    task_file = Path(tempfile.gettempdir()) / "hongbaohunter-schedule.xml"
+    task_file = Path(tempfile.gettempdir()) / "harvest-schedule.xml"
     try:
         task_file.write_text(xml_text, encoding="utf-16")
     except OSError as exc:
@@ -169,6 +171,8 @@ def register_schedule_task(days: list[int], ranges: list[str]) -> dict:
             "ok": False,
             "error": f"注册任务计划失败（可能需要管理员权限）: {output or code}",
         }
+    # 升级旧品牌时清理旧任务，避免旧 exe 与新任务同时触发。
+    _run(["schtasks", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
     return {
         "ok": True,
         "message": "任务计划已注册或更新。",
@@ -177,6 +181,7 @@ def register_schedule_task(days: list[int], ranges: list[str]) -> dict:
 
 
 def remove_schedule_task() -> dict:
+    _run(["schtasks", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
     code, output = _run(["schtasks", "/Delete", "/TN", TASK_NAME, "/F"])
     if code != 0:
         lowered = output.lower()
@@ -191,13 +196,30 @@ def schedule_task_exists() -> bool:
     return code == 0
 
 
+def cleanup_legacy() -> None:
+    """升级旧品牌时清理旧任务计划与旧开机自启项。"""
+    _run(["schtasks", "/Delete", "/TN", LEGACY_TASK_NAME, "/F"])
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE
+        ) as key:
+            try:
+                winreg.DeleteValue(key, LEGACY_RUN_VALUE)
+            except FileNotFoundError:
+                pass
+    except OSError:
+        pass
+
+
 def set_autostart(enabled: bool) -> dict:
     command = autostart_command()
     if enabled and command is None:
         return {
             "ok": False,
             "code": "not_packaged",
-            "error": "源码运行不写入开机自启；请使用打包后的 HongBaoHunter.exe。",
+            "error": "源码运行不写入开机自启；请使用打包后的 Harvest.exe。",
         }
     try:
         import winreg
@@ -210,10 +232,16 @@ def set_autostart(enabled: bool) -> dict:
                     key, RUN_VALUE, 0, winreg.REG_SZ, command or ""
                 )
             else:
-                try:
-                    winreg.DeleteValue(key, RUN_VALUE)
-                except FileNotFoundError:
-                    pass
+                for name in (RUN_VALUE, LEGACY_RUN_VALUE):
+                    try:
+                        winreg.DeleteValue(key, name)
+                    except FileNotFoundError:
+                        pass
+            # 清理旧品牌自启项，避免旧 exe 随系统启动。
+            try:
+                winreg.DeleteValue(key, LEGACY_RUN_VALUE)
+            except FileNotFoundError:
+                pass
     except OSError as exc:
         return {"ok": False, "error": f"写入开机自启失败: {exc}"}
     return {"ok": True, "message": "开机自启已更新。"}

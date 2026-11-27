@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import tempfile
+import threading
+import time
 import unittest
 from datetime import datetime
 from decimal import Decimal
@@ -11,6 +13,11 @@ from qqred.adapters.attempt_store import AttemptStore
 from qqred.config import Config, SessionConfig, load_config, save_config
 from qqred.domain.models import GrabStatus
 from qqred.webui.api import DesktopApi
+
+try:  # 无 WebUI 桌面依赖时跳过退出流程测试
+    from qqred.webui.app import DesktopApp
+except Exception:  # pragma: no cover - 仅测试环境降级
+    DesktopApp = None
 
 
 class WebuiApiTest(unittest.TestCase):
@@ -145,6 +152,100 @@ class WebuiApiTest(unittest.TestCase):
         self.assertEqual(result["summary"]["amount"], "0.01")
         self.assertEqual(result["groups"][0]["group_name"], "群A")
         self.assertEqual(result["runs"][0]["run_id"], "run-1")
+
+
+class _FakeExitWindow:
+    def __init__(self) -> None:
+        self.evaluate_entered = threading.Event()
+        self.evaluate_release = threading.Event()
+        self.evaluate_release.set()
+        self.evaluate_result = True
+        self.hide_called = False
+
+    def evaluate_js(self, _script: str) -> bool:
+        self.evaluate_entered.set()
+        self.evaluate_release.wait(2)
+        return self.evaluate_result
+
+    def hide(self) -> None:
+        self.hide_called = True
+
+
+class _FakeExitApi:
+    def __init__(self) -> None:
+        self.shutdowns = 0
+
+    def _shutdown(self) -> None:
+        self.shutdowns += 1
+
+
+class _FakeExitTray:
+    def __init__(self) -> None:
+        self.stops = 0
+        self.hints = 0
+
+    def stop_icon(self) -> None:
+        self.stops += 1
+
+    def hint_once(self) -> None:
+        self.hints += 1
+
+
+@unittest.skipIf(DesktopApp is None, "WebUI 桌面依赖不可用")
+class DesktopExitFlowTest(unittest.TestCase):
+    def _app(self, *, tray=None):
+        app = DesktopApp.__new__(DesktopApp)
+        app.quitting = False
+        app.tray = tray
+        app._exit_prompt_pending = False
+        app._exit_watchdog_seconds = None
+        app.window = _FakeExitWindow()
+        return app
+
+    def test_closing_returns_without_blocking_ui_thread(self) -> None:
+        app = self._app(tray=_FakeExitTray())
+        app.window.evaluate_release.clear()
+        started = time.monotonic()
+        result = app._on_closing()
+        elapsed = time.monotonic() - started
+        self.assertFalse(result)
+        self.assertLess(elapsed, 0.5)
+        self.assertTrue(app.window.evaluate_entered.wait(1))
+        app.window.evaluate_release.set()
+        deadline = time.monotonic() + 1
+        while app._exit_prompt_pending and time.monotonic() < deadline:
+            time.sleep(0.01)
+        self.assertFalse(app._exit_prompt_pending)
+
+    def test_closing_allows_close_when_quitting_or_no_tray(self) -> None:
+        app = self._app(tray=_FakeExitTray())
+        app.quitting = True
+        self.assertTrue(app._on_closing())
+        app.quitting = False
+        app.tray = None
+        self.assertTrue(app._on_closing())
+
+    def test_prompt_falls_back_to_tray(self) -> None:
+        tray = _FakeExitTray()
+        app = self._app(tray=tray)
+        app.window.evaluate_result = False
+        app._exit_prompt_pending = True
+        app._request_exit_prompt()
+        self.assertTrue(app.window.hide_called)
+        self.assertEqual(tray.hints, 1)
+        self.assertFalse(app._exit_prompt_pending)
+
+    def test_quit_shuts_down_and_closes_once(self) -> None:
+        app = self._app(tray=_FakeExitTray())
+        app.api = _FakeExitApi()
+        closed = []
+        app._close_window = lambda: closed.append(True)
+        app.quit()
+        app.quit()
+        self.assertTrue(app.quitting)
+        self.assertEqual(app.api.shutdowns, 1)
+        self.assertEqual(app.tray.stops, 1)
+        self.assertEqual(closed, [True])
 
 
 if __name__ == "__main__":

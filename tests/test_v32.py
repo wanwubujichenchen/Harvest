@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import tempfile
+import threading
 import unittest
 from datetime import date, datetime
 from pathlib import Path
@@ -9,6 +10,7 @@ from pydantic import ValidationError
 
 from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.windows_tasks import build_task_xml
+from qqred.app.coordinator import ObserveRunner
 from qqred.config import Config, ScheduleConfig, SessionConfig
 from qqred.domain.schedule import SchedulePlan, parse_range
 from qqred.webui.api import DesktopApi
@@ -88,18 +90,18 @@ class ScheduleConfigTest(unittest.TestCase):
 
 class TaskXmlTest(unittest.TestCase):
     def test_build_task_xml(self) -> None:
-        exe = Path(r"C:\Program Files\HongBao & Co\HongBaoHunter.exe")
+        exe = Path(r"C:\Program Files\Harvest & Co\Harvest.exe")
         xml_text = build_task_xml([1, 3], ["12:00-13:00", "23:30-07:30"], exe)
         self.assertIn("T12:00:00", xml_text)
         self.assertIn("T23:30:00", xml_text)
         self.assertIn("<Monday />", xml_text)
         self.assertIn("<Wednesday />", xml_text)
         self.assertNotIn("<Tuesday />", xml_text)
-        self.assertIn("HongBao &amp; Co", xml_text)
+        self.assertIn("Harvest &amp; Co", xml_text)
         self.assertIn("<Arguments>--autostart</Arguments>", xml_text)
 
     def test_requires_days_and_ranges(self) -> None:
-        exe = Path(r"C:\HongBaoHunter.exe")
+        exe = Path(r"C:\Harvest.exe")
         with self.assertRaises(ValueError):
             build_task_xml([], ["12:00-13:00"], exe)
         with self.assertRaises(ValueError):
@@ -174,6 +176,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_keeps_running_by_default_after_window_end(self) -> None:
         api = FakeApi(scheduled_config())
+        api.config.ui.config_apply_mode = "next_run"
         scheduler = RunScheduler(api)
         scheduler.tick(self.monday)
         snapshot = scheduler.tick(self.after)
@@ -191,8 +194,19 @@ class SchedulerTest(unittest.TestCase):
         self.assertFalse(api.running)
         self.assertEqual(snapshot["state"], "waiting")
 
+    def test_stop_manual_keeps_run_started_outside_window(self) -> None:
+        # 在时间段外手动启动的运行不属于“时间段结束”，不应被强制停止。
+        api = FakeApi(scheduled_config(stop_manual=True))
+        api.running = True
+        scheduler = RunScheduler(api)
+        snapshot = scheduler.tick(self.after)
+        self.assertEqual(api.stop_calls, 0)
+        self.assertTrue(api.running)
+        self.assertEqual(snapshot["state"], "waiting")
+
     def test_next_run_keeps_committed_plan_until_window_end(self) -> None:
         api = FakeApi(scheduled_config())
+        api.config.ui.config_apply_mode = "next_run"
         scheduler = RunScheduler(api)
         first = scheduler.tick(self.monday)
         self.assertEqual(first["window"]["range"], "12:00-13:00")
@@ -276,6 +290,7 @@ class SchedulerTest(unittest.TestCase):
 
     def test_disabled_keeps_run_by_default(self) -> None:
         api = FakeApi(scheduled_config())
+        api.config.ui.config_apply_mode = "next_run"
         scheduler = RunScheduler(api)
         scheduler.tick(self.monday)
         api.config.schedule.enabled = False
@@ -289,6 +304,16 @@ class SchedulerTest(unittest.TestCase):
         snapshot = scheduler.tick(self.monday)
         self.assertEqual(snapshot["state"], "disabled")
         self.assertEqual(api.start_calls, 0)
+
+    def test_empty_plan_keeps_manual_run(self) -> None:
+        # 启用计划但还没有时间段时，手动启动的运行不能被“强制停止”选项打断。
+        api = FakeApi(scheduled_config(ranges=[], stop_manual=True))
+        api.running = True
+        scheduler = RunScheduler(api)
+        snapshot = scheduler.tick(self.monday)
+        self.assertEqual(api.stop_calls, 0)
+        self.assertTrue(api.running)
+        self.assertEqual(snapshot["state"], "disabled")
 
 
 class ScheduleApiTest(unittest.TestCase):
@@ -413,6 +438,24 @@ class StatsApiV3Test(unittest.TestCase):
         self.assertTrue(data["ok"])
         self.assertEqual(data["summary"]["scan_count"], 4)
         self.assertEqual(data["summary"]["duration_seconds"], 60)
+
+
+class RunnerPauseTest(unittest.TestCase):
+    def test_pause_blocks_until_resume(self) -> None:
+        runner = ObserveRunner.__new__(ObserveRunner)
+        runner._stop = threading.Event()
+        runner._resume = threading.Event()
+        runner._resume.set()
+        runner._paused = threading.Event()
+        runner.pause()
+        thread = threading.Thread(target=runner._checkpoint, daemon=True)
+        thread.start()
+        self.assertTrue(runner.wait_paused(1))
+        self.assertTrue(thread.is_alive())
+        runner.resume()
+        thread.join(1)
+        self.assertFalse(thread.is_alive())
+        self.assertFalse(runner._paused.is_set())
 
 
 if __name__ == "__main__":

@@ -14,10 +14,12 @@
     lastErrorToast: false,
     confirmResolver: null,
     scheduleRanges: [],
-    scheduleDrafts: [{ start: "", end: "" }],
+    scheduleDraft: null,
     scheduleEdits: {},
+    scheduleBatchTimer: null,
     quietRange: "",
     quietExtras: [],
+    quietStatusTimer: null,
     statsScope: "current",
     statsFilter: "",
     statsSort: { key: "amount", dir: "desc" },
@@ -41,9 +43,21 @@
     tooltipTimer: null,
     tooltipTarget: null,
     layoutChoice: "standard",
+    pacmanMode: "small",
+    configNoticeDismissed: false,
+    exiting: false,
+    logDirValue: "",
+    migrationId: "",
+    migrationState: "",
+    migrationNewDir: "",
+    migrationCancelPending: false,
+    migrationPollTimer: null,
+    layoutRestartTimer: null,
     plusRunning: false,
     plusHover: false,
     plusAnimating: false,
+    plusStarting: false,
+    plusStartingAt: 0,
     plusAnimTimer: null,
     plusAnimToken: 0,
     plusRendered: "",
@@ -70,15 +84,47 @@
     playerX: -20,
     speed: 140,
     coinCount: 6,
+    coinSpacing: 0,
+    biteHold: 8,
+    mouthLead: 0,
+    actionShift: 0,
+    startLead: 0,
+    startX: -18,
+    runStartAt: 0,
     coins: [],
     particles: [],
+    chompUntil: 0,
     colors: {
       body: "#ffb31f",
       coin: "#ffd166",
       shine: "#fff6c2",
       eye: "#1b1a17",
     },
+    mode: "small",
   };
+
+  // 大吃豆人嘴部：最大张开角度，以及金币被吃掉前的小延迟（避免嘴最大时金币已消失）。
+  const PACMAN_START_X = -18;
+  const PACMAN_MOUTH_MAX = 0.92;
+  const PACMAN_BITE_HOLD_RATIO = 0.04;
+  const PACMAN_BITE_HOLD_MIN = 4;
+  const PACMAN_BITE_HOLD_MAX = 10;
+  // 嘴部相位整体提前量：越接近金币间距的 10%，第一枚张嘴越早。
+  const PACMAN_MOUTH_LEAD_RATIO = 0.1;
+  const PACMAN_MOUTH_LEAD_MIN = 8;
+  const PACMAN_MOUTH_LEAD_MAX = 30;
+  // 大吃豆人模式金币整体左移的比例：金币间距不变，只让第一枚更早进入嘴部。
+  const PACMAN_COIN_SHIFT_RATIO = 0.2;
+  // 金币组：间距不变，只整体右移的像素格数（1 格 = 金币像素块边长）。
+  const PACMAN_COIN_RIGHT_CELLS = 6;
+  // 吃豆人动作组：嘴部相位与咬合点整体左移的像素格数；节奏与速度不变，只改坐标。
+  const PACMAN_ACTION_SHIFT_CELLS = 2;
+  // 吃豆人整体动作提前的像素格数：整轮跑动与咬合都按这段距离对应的时长前移。
+  const PACMAN_START_LEAD_CELLS = 16;
+  // 每轮金币入场后停留的时间：每个金币的可视时长相应延长（毫秒）。
+  const PACMAN_COIN_HOLD_MS = 6000;
+  // 吃豆人进入画面时的淡入时长，避免在左边界突然出现。
+  const PACMAN_ENTRANCE_FADE_MS = 320;
 
   document.addEventListener("DOMContentLoaded", () => {
     bindUi();
@@ -150,16 +196,16 @@
       setNumberField("maxDay", config.policy.max_actions_per_day || "");
       const quiet = (config.policy.quiet_hours || [])[0] || "";
       const quietParts = splitTimeRange(quiet);
-      $("quietStart").value = quietParts.start;
-      $("quietEnd").value = quietParts.end;
+      setTimeInputValue($("quietStart"), quietParts.start);
+      setTimeInputValue($("quietEnd"), quietParts.end);
       state.quietRange = quietParts.start && quietParts.end ? quiet : "";
       state.quietExtras = (config.policy.quiet_hours || []).slice(1);
-      setFieldError("quietHoursError", "");
+      clearQuietStatus();
       updateQuietCrossBadge();
       $("freshRows").value = config.perception.fresh_row_window ?? 3;
       $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
       $("restoreForeground").checked = Boolean(config.action.restore_foreground);
-      $("dataDirText").textContent = config.app.data_dir || "./data";
+      $("dataDirText").value = config.app.data_dir || "./data";
       $("qqPath").value = config.platform.qq_path || "";
       const ui = config.ui || {};
       $("clearLogOnRun").checked = Boolean(ui.clear_log_on_run);
@@ -177,8 +223,9 @@
       state.scheduleRanges = Array.isArray(schedule.ranges)
         ? [...schedule.ranges]
         : [];
-      state.scheduleDrafts = [{ start: "", end: "" }];
       state.scheduleEdits = {};
+      state.scheduleDraft =
+        state.scheduleRanges.length === 0 ? { start: "", end: "" } : null;
       renderScheduleRanges();
       $("scheduleStopManual").checked = Boolean(schedule.stop_manual);
       $("scheduleRunWhenClosed").checked = schedule.run_when_closed !== false;
@@ -187,9 +234,13 @@
       $("startupEnabled").checked = Boolean(startup.enabled);
       $("startupLaunchQq").checked = Boolean(startup.launch_qq);
       $("logDir").value = (config.logging && config.logging.dir) || "";
+      state.logDirValue = (config.logging && config.logging.dir) || "";
       $("repoUrl").value = (ui.repo_url) || "";
       state.layoutChoice = ui.layout === "plus" ? "plus" : "standard";
+      state.pacmanMode = ui.pacman_mode === "large" ? "large" : "small";
+      pacman.mode = state.pacmanMode;
       updateLayoutChoice();
+      updatePacmanModeChoice();
     } finally {
       state.fillingForm = false;
     }
@@ -258,11 +309,12 @@
     config.startup.launch_qq = $("startupLaunchQq").checked;
 
     config.logging = config.logging || {};
-    config.logging.dir = $("logDir").value.trim();
+    config.logging.dir = state.logDirValue || "";
     config.ui.repo_url =
       $("repoUrl").value.trim() ||
-      "https://github.com/wanwubujichenchen/HongBao-Hunter";
+      "https://github.com/wanwubujichenchen/Harvest";
     config.ui.layout = state.layoutChoice;
+    config.ui.pacman_mode = state.pacmanMode;
     return config;
   }
 
@@ -394,6 +446,52 @@
     });
   }
 
+  function refreshTimeHint(input) {
+    if (!input) return;
+    const control = input.closest(".time-control");
+    if (control) control.classList.toggle("is-empty", !input.value);
+  }
+
+  function openTimePicker(input) {
+    if (!input || typeof input.showPicker !== "function") return;
+    try {
+      input.showPicker();
+    } catch (error) {
+      /* 浏览器不支持或未获得用户手势时，保留原生钟表按钮行为。 */
+    }
+  }
+
+  function initTimeInput(input) {
+    if (!input) return;
+    input.type = "time";
+    input.step = "60";
+    input.classList.add("time-input");
+    if (!input._timeClickBound) {
+      input._timeClickBound = true;
+      input.addEventListener("click", () => openTimePicker(input));
+      input.addEventListener("mousedown", () => {
+        // 双击时先清掉已有选区，避免把相邻文字一并选中。
+        const selection = window.getSelection();
+        if (selection && !selection.isCollapsed) selection.removeAllRanges();
+      });
+      input.addEventListener("input", () => refreshTimeHint(input));
+      input.addEventListener("change", () => refreshTimeHint(input));
+    }
+    refreshTimeHint(input);
+  }
+
+  function setTimeInputValue(input, value) {
+    if (!input) return;
+    input.value = value || "";
+    refreshTimeHint(input);
+  }
+
+  function initRowTimeInputs(row) {
+    if (!row) return;
+    initTimeInput(row.querySelector('[data-field="start"]'));
+    initTimeInput(row.querySelector('[data-field="end"]'));
+  }
+
   function updateQuietCrossBadge() {
     const start = $("quietStart").value;
     const end = $("quietEnd").value;
@@ -423,16 +521,27 @@
     row.dataset.kind = kind;
     row.dataset.index = String(index);
     row.innerHTML = `
-      <label class="time-field"><span>开始</span><input type="time" step="60" data-field="start" value="${start}"></label>
-      <span class="range-arrow">→</span>
-      <label class="time-field"><span>结束</span><span class="time-input-wrap"><input type="time" step="60" data-field="end" value="${end}"><span class="cross-day-badge hidden">+1</span></span></label>
+      <span class="range-state" role="img" aria-label="${kind === "draft" ? "待添加" : "已保存"}"></span>
+      <div class="time-field"><span class="time-control" data-hint="开始时间"><input class="time-input" type="time" step="60" data-field="start" aria-label="开始时间" value="${start}"></span></div>
+      <span class="range-arrow" aria-hidden="true"></span>
+      <div class="time-field"><span class="time-input-wrap"><span class="time-control" data-hint="结束时间"><input class="time-input" type="time" step="60" data-field="end" aria-label="结束时间" value="${end}"></span><span class="cross-day-badge hidden">+1</span></span></div>
       <div class="range-row-actions">
+        <span class="range-status" aria-live="polite"></span>
         <button class="ef-btn small" type="button" data-action="submit">${kind === "draft" ? "添加" : "更新"}</button>
-        <button class="ef-btn small" type="button" data-action="delete">删除</button>
+        ${
+          kind === "saved"
+            ? '<button class="ef-btn small" type="button" data-action="delete">删除</button>'
+            : state.scheduleRanges.length
+              ? '<button class="ef-btn small" type="button" data-action="discard">放弃</button>'
+              : ""
+        }
       </div>
       <small class="field-error" aria-live="polite"></small>
     `;
     updateRangeCrossBadge(row);
+    if (kind === "saved" && state.scheduleEdits[index]) {
+      setRangeStatus(row, "未保存", "");
+    }
     return row;
   }
 
@@ -443,11 +552,57 @@
     state.scheduleRanges.forEach((text, index) => {
       const parsed = splitTimeRange(text);
       const edit = state.scheduleEdits[index] || parsed;
-      list.appendChild(buildRangeRow("saved", index, edit.start, edit.end));
+      const row = buildRangeRow("saved", index, edit.start, edit.end);
+      list.appendChild(row);
+      initRowTimeInputs(row);
     });
-    state.scheduleDrafts.forEach((draft, index) => {
-      list.appendChild(buildRangeRow("draft", index, draft.start, draft.end));
-    });
+    if (state.scheduleDraft) {
+      const row = buildRangeRow(
+        "draft",
+        0,
+        state.scheduleDraft.start,
+        state.scheduleDraft.end,
+      );
+      list.appendChild(row);
+      initRowTimeInputs(row);
+    }
+  }
+
+  function setRangeStatus(row, text, tone) {
+    const status = row.querySelector(".range-status");
+    if (!status) return;
+    window.clearTimeout(row._statusTimer);
+    row._statusToken = (row._statusToken || 0) + 1;
+    const token = row._statusToken;
+    status.classList.remove("is-fading");
+    status.textContent = text;
+    status.classList.toggle("is-ok", tone === "ok");
+    if (tone === "ok") {
+      row._statusTimer = window.setTimeout(() => {
+        if (!status.isConnected || row._statusToken !== token) return;
+        status.classList.add("is-fading");
+        row._statusTimer = window.setTimeout(() => {
+          if (!status.isConnected || row._statusToken !== token) return;
+          status.textContent = "";
+          status.classList.remove("is-ok", "is-fading");
+        }, 360);
+      }, 1400);
+    }
+  }
+
+  function showScheduleBatchHint() {
+    const hint = $("scheduleBatchHint");
+    if (!hint) return;
+    window.clearTimeout(state.scheduleBatchTimer);
+    hint.textContent = "时间段列表不允许批量添加元素，请逐个添加时间段";
+    hint.classList.remove("is-fading");
+    state.scheduleBatchTimer = window.setTimeout(() => {
+      hint.classList.add("is-fading");
+      state.scheduleBatchTimer = window.setTimeout(() => {
+        hint.textContent = "";
+        hint.classList.remove("is-fading");
+      }, 520);
+    }, 2400);
   }
 
   function validateScheduleRange(row, kind, index, start, end) {
@@ -480,39 +635,58 @@
     if (kind === "saved") {
       state.scheduleRanges[index] = text;
       delete state.scheduleEdits[index];
+      setRangeStatus(row, "更新成功", "ok");
     } else {
       state.scheduleRanges.push(text);
-      if (state.scheduleDrafts.length === 1) {
-        state.scheduleDrafts = [{ start: "", end: "" }];
-      } else {
-        state.scheduleDrafts.splice(index, 1);
+      state.scheduleDraft = null;
+      const hint = $("scheduleBatchHint");
+      if (hint) {
+        hint.textContent = "";
+        hint.classList.remove("is-fading");
       }
+      renderScheduleRanges();
     }
-    state.scheduleEdits = {};
-    renderScheduleRanges();
     await persistConfigNow();
-    toast(kind === "saved" ? "时间段已更新" : "时间段已添加");
   }
 
-  async function deleteScheduleRange(kind, index) {
-    if (kind === "saved") {
-      state.scheduleRanges.splice(index, 1);
-    } else if (state.scheduleDrafts.length === 1) {
-      state.scheduleDrafts[0] = { start: "", end: "" };
-    } else {
-      state.scheduleDrafts.splice(index, 1);
-    }
+  async function deleteScheduleRange(index) {
+    state.scheduleRanges.splice(index, 1);
     state.scheduleEdits = {};
+    if (state.scheduleRanges.length === 0) {
+      state.scheduleDraft = { start: "", end: "" };
+    }
     renderScheduleRanges();
     await persistConfigNow();
   }
 
   function addScheduleDraft() {
-    state.scheduleDrafts.push({ start: "", end: "" });
+    if (state.scheduleDraft) {
+      showScheduleBatchHint();
+      return;
+    }
+    state.scheduleDraft = { start: "", end: "" };
     renderScheduleRanges();
-    const rows = $("scheduleRangeList").querySelectorAll('.range-row[data-kind="draft"]');
-    const last = rows[rows.length - 1];
-    if (last) last.querySelector('[data-field="start"]').focus();
+    const draft = $("scheduleRangeList").querySelector('.range-row[data-kind="draft"]');
+    if (draft) {
+      const input = draft.querySelector('[data-field="start"]');
+      input.focus();
+      openTimePicker(input);
+    }
+  }
+
+  function discardScheduleDraftAndEdits() {
+    const hasEdits = Object.keys(state.scheduleEdits).length > 0;
+    if (!state.scheduleDraft && !hasEdits) return;
+    state.scheduleDraft =
+      state.scheduleRanges.length === 0 ? { start: "", end: "" } : null;
+    state.scheduleEdits = {};
+    const hint = $("scheduleBatchHint");
+    if (hint) {
+      hint.textContent = "";
+      hint.classList.remove("is-fading");
+    }
+    window.clearTimeout(state.scheduleBatchTimer);
+    renderScheduleRanges();
   }
 
   function handleScheduleRangeInput(event) {
@@ -525,9 +699,10 @@
     const kind = row.dataset.kind;
     const index = Number(row.dataset.index);
     if (kind === "draft") {
-      state.scheduleDrafts[index] = { start, end };
+      state.scheduleDraft = { start, end };
     } else {
       state.scheduleEdits[index] = { start, end };
+      setRangeStatus(row, "未保存", "");
     }
   }
 
@@ -539,31 +714,63 @@
     const kind = row.dataset.kind;
     const index = Number(row.dataset.index);
     if (button.dataset.action === "delete") {
-      await deleteScheduleRange(kind, index);
+      await deleteScheduleRange(index);
+      return;
+    }
+    if (button.dataset.action === "discard") {
+      state.scheduleDraft = null;
+      renderScheduleRanges();
+      toast("已放弃待添加时间段");
       return;
     }
     await submitScheduleRange(row, kind, index);
   }
 
-  async function commitQuietRange() {
-    const start = $("quietStart").value;
-    const end = $("quietEnd").value;
+  function clearQuietStatus() {
+    const status = $("quietSaveStatus");
+    if (!status) return;
+    window.clearTimeout(state.quietStatusTimer);
+    status.textContent = "";
+    status.classList.remove("is-ok", "is-fading");
+  }
+
+  function showQuietStatus(text, tone) {
+    const status = $("quietSaveStatus");
+    if (!status) return;
+    window.clearTimeout(state.quietStatusTimer);
+    status.classList.remove("is-fading");
+    status.textContent = text || "";
+    status.classList.toggle("is-ok", tone === "ok");
+    if (tone === "ok") {
+      state.quietStatusTimer = window.setTimeout(() => {
+        if (!status.isConnected) return;
+        status.classList.add("is-fading");
+        state.quietStatusTimer = window.setTimeout(() => {
+          if (!status.isConnected) return;
+          status.textContent = "";
+          status.classList.remove("is-ok", "is-fading");
+        }, 360);
+      }, 1600);
+    }
+  }
+
+  async function saveQuietRange() {
+    const start = $("quietStart").value.trim();
+    const end = $("quietEnd").value.trim();
     updateQuietCrossBadge();
     if (!start && !end) {
       state.quietRange = "";
       state.quietExtras = [];
-      setFieldError("quietHoursError", "");
       await persistConfigNow();
+      showQuietStatus("保存成功", "ok");
       return;
     }
     if (!start || !end) {
-      setFieldError("quietHoursError", "输入非法，请重新输入");
+      showQuietStatus("请选择开始和结束时间", "");
       return;
     }
     if (start === end) {
-      $("quietEnd").value = "";
-      updateQuietCrossBadge();
-      setFieldError("quietHoursError", "输入非法，请重新输入");
+      showQuietStatus("开始和结束时间不能相同", "");
       return;
     }
     const conflict = state.scheduleRanges.find((item) => {
@@ -575,22 +782,30 @@
       );
     });
     if (conflict) {
-      setFieldError("quietHoursError", `与时间段 ${conflict} 冲突`);
+      showQuietStatus(`与时间段 ${conflict} 冲突`, "");
       return;
     }
     state.quietRange = `${start}-${end}`;
-    setFieldError("quietHoursError", "");
     await persistConfigNow();
+    showQuietStatus("保存成功", "ok");
   }
 
   async function clearQuietRange() {
-    $("quietStart").value = "";
-    $("quietEnd").value = "";
+    setTimeInputValue($("quietStart"), "");
+    setTimeInputValue($("quietEnd"), "");
     state.quietRange = "";
     state.quietExtras = [];
-    setFieldError("quietHoursError", "");
     updateQuietCrossBadge();
     await persistConfigNow();
+    showQuietStatus("已清除", "ok");
+  }
+
+  function discardQuietEdits() {
+    const parts = splitTimeRange(state.quietRange);
+    setTimeInputValue($("quietStart"), parts.start);
+    setTimeInputValue($("quietEnd"), parts.end);
+    updateQuietCrossBadge();
+    clearQuietStatus();
   }
 
   function applyLayout(layout) {
@@ -613,16 +828,69 @@
     });
   }
 
+  function updatePacmanModeChoice() {
+    const choice = $("pacmanModeChoice");
+    if (!choice) return;
+    choice.querySelectorAll(".segment").forEach((item) => {
+      item.classList.toggle("active", item.dataset.pacman === state.pacmanMode);
+    });
+  }
+
   function scheduleConfigSave() {
     if (state.fillingForm || !state.baseConfig) return;
     window.clearTimeout(state.configSaveTimer);
     state.configSaveTimer = window.setTimeout(saveConfigNow, 350);
   }
 
+  function stableConfigString(value) {
+    if (Array.isArray(value)) {
+      return `[${value.map(stableConfigString).join(",")}]`;
+    }
+    if (value && typeof value === "object") {
+      return `{${Object.keys(value)
+        .sort()
+        .map((key) => `${JSON.stringify(key)}:${stableConfigString(value[key])}`)
+        .join(",")}}`;
+    }
+    return JSON.stringify(value);
+  }
+
+  function syncConfigNoticeOffset() {
+    const form = $("configForm");
+    const notice = $("configApplyNotice");
+    if (!form || !notice) return;
+    const scrollbar = Math.max(0, form.offsetWidth - form.clientWidth);
+    notice.style.right = `${scrollbar + 2}px`;
+  }
+
+  function showConfigNotice() {
+    syncConfigNoticeOffset();
+    $("configApplyNotice").classList.add("show");
+  }
+
+  function hideConfigNotice() {
+    $("configApplyNotice").classList.remove("show");
+  }
+
   async function saveConfigNow() {
     if (state.configSaving || !state.baseConfig) return;
     state.configSaving = true;
     const config = collectConfig();
+    const changed =
+      stableConfigString(state.baseConfig) !== stableConfigString(config);
+    // 概览动画属于即时 UI 偏好，不计入“下次任务运行时生效”的配置提醒。
+    let noticeChanged = changed;
+    if (changed && state.baseConfig.ui && config.ui) {
+      const before = {
+        ...state.baseConfig,
+        ui: { ...state.baseConfig.ui },
+      };
+      const after = { ...config, ui: { ...config.ui } };
+      delete before.ui.pacman_mode;
+      delete after.ui.pacman_mode;
+      noticeChanged =
+        stableConfigString(before) !== stableConfigString(after);
+    }
     try {
       const result = await api().save_config(config);
       if (!result || !result.ok) {
@@ -635,6 +903,18 @@
       $("configStatus").classList.remove("err");
       $("configStatus").textContent =
         `已自动保存 ${new Date().toLocaleTimeString()}`;
+      const noticeEnabled =
+        noticeChanged &&
+        state.lastSnapshot &&
+        state.lastSnapshot.running &&
+        config.ui.config_apply_mode === "next_run" &&
+        !state.configNoticeDismissed &&
+        $("panel-config").classList.contains("active");
+      if (noticeEnabled) {
+        showConfigNotice();
+      } else if (config.ui.config_apply_mode === "immediate") {
+        hideConfigNotice();
+      }
       $("settingsStatus").classList.toggle("err", Boolean(result.warnings && result.warnings.length));
       $("settingsStatus").textContent =
         result.warnings && result.warnings.length
@@ -697,8 +977,7 @@
     const task = data.task || {};
     let hint = "";
     if (!data.packaged) {
-      hint =
-        "源码运行不会注册任务计划；打包版会在启用并允许退出后执行时写入系统任务。";
+      hint = "";
     } else if (task.checked) {
       hint = task.registered
         ? "任务计划：已注册"
@@ -707,12 +986,6 @@
       hint = "任务计划状态：未知";
     }
     $("scheduleTaskHint").textContent = hint;
-
-    const startup = data.startup || {};
-    $("startupStatusText").textContent =
-      `注册表：${startup.registered ? "已写入" : "未写入"}` +
-      ` · 配置：${startup.enabled ? "启用" : "关闭"}` +
-      ` · QQ 连锁：${startup.launch_qq ? "开启" : "关闭"}`;
     renderScheduleCard(scheduler);
   }
 
@@ -791,41 +1064,185 @@
 
   function renderPathsStatus(data) {
     if (!data) return;
-    const parts = [];
-    parts.push(`实际路径：${data.log_dir}`);
-    parts.push(data.log_writable ? "可写" : "不可写");
-    if (data.log_dir_custom) parts.push("自定义目录");
-    if (data.log_error) parts.push(data.log_error);
-    $("logDirHint").textContent = parts.join(" │ ");
-    $("dataDirText").textContent = data.data_dir || "-";
-    if (!$("repoUrl").value && data.repo_url) {
+    $("logDir").value = data.log_dir || "";
+    $("logDirHint").textContent = data.log_error
+      ? data.log_error
+      : "更新目录后，会立即进行日志迁移，期间将暂时中断运行中任务，迁移完成后恢复。";
+    $("dataDirText").value = data.data_dir || "-";
+    if (data.repo_url) {
       $("repoUrl").value = data.repo_url;
     }
   }
 
   async function chooseLogDir() {
-    const button = $("chooseLogDirBtn");
-    button.disabled = true;
     try {
       await ensureConfigSaved();
       const result = await api().choose_log_dir();
-      if (result && result.ok) {
-        $("logDir").value = result.log_dir || "";
-        state.baseConfig = state.baseConfig || {};
-        state.baseConfig.logging = state.baseConfig.logging || {};
-        state.baseConfig.logging.dir = result.log_dir || "";
-        if (result.warnings && result.warnings.length) {
-          toast(result.warnings[0], true);
+      if (!result || !result.ok) {
+        if (result && !result.cancelled) {
+          toast((result && result.error) || "选择日志目录失败", true);
         }
-        toast("日志目录已更新，下一次运行生效。");
-        refreshPathsStatus();
-      } else if (result && !result.cancelled) {
-        toast((result && result.error) || "选择日志目录失败", true);
+        return;
       }
+      const newDir = result.log_dir || "";
+      if (!newDir) return;
+      if (newDir === ($("logDir").value || "")) {
+        toast("日志目录未改变。");
+        return;
+      }
+      await beginLogMigration(newDir);
     } catch (error) {
       toast(`选择日志目录失败：${error}`, true);
-    } finally {
-      button.disabled = false;
+    }
+  }
+
+  function setMigrationProgress(value, message) {
+    const progress = Math.max(0, Math.min(100, Math.round(Number(value) || 0)));
+    $("migrationFill").style.width = `${progress}%`;
+    $("migrationPercent").textContent = `${progress}%`;
+    $("migrationBar").setAttribute("aria-valuenow", String(progress));
+    if (message) $("migrationMessage").textContent = message;
+  }
+
+  function closeMigrationModal() {
+    $("migrationModal").classList.add("hidden");
+    window.clearTimeout(state.migrationPollTimer);
+    state.migrationPollTimer = null;
+    state.migrationId = "";
+    state.migrationState = "";
+    state.migrationNewDir = "";
+  }
+
+  function applyMigratedDir(newDir) {
+    if (!newDir) return;
+    state.logDirValue = newDir;
+    state.baseConfig = state.baseConfig || {};
+    state.baseConfig.logging = state.baseConfig.logging || {};
+    state.baseConfig.logging.dir = newDir;
+  }
+
+  async function beginLogMigration(newDir) {
+    if (state.migrationId) return;
+    state.migrationState = "running";
+    state.migrationNewDir = newDir;
+    state.migrationCancelPending = false;
+    setMigrationProgress(0, "正在准备迁移日志目录…");
+    $("migrationModal").classList.remove("hidden");
+    try {
+      const result = await api().migrate_log_dir(newDir);
+      if (!result || !result.ok) {
+        closeMigrationModal();
+        toast((result && result.error) || "日志目录迁移失败", true);
+        refreshPathsStatus();
+        return;
+      }
+      if (result.no_change) {
+        closeMigrationModal();
+        toast("日志目录未改变。");
+        return;
+      }
+      state.migrationId = result.migration_id;
+      state.migrationNewDir = result.new_dir || newDir;
+      if (state.migrationCancelPending) {
+        state.migrationCancelPending = false;
+        await cancelMigration();
+        return;
+      }
+      setMigrationProgress(result.progress || 0, "正在迁移日志文件…");
+      pollMigration();
+    } catch (error) {
+      closeMigrationModal();
+      toast(`日志目录迁移失败：${error}`, true);
+      refreshPathsStatus();
+    }
+  }
+
+  async function pollMigration() {
+    const id = state.migrationId;
+    if (!id) return;
+    try {
+      const status = await api().migration_status(id);
+      if (!status || !status.ok) {
+        closeMigrationModal();
+        toast((status && status.error) || "读取迁移进度失败", true);
+        refreshPathsStatus();
+        return;
+      }
+      state.migrationState = status.state;
+      setMigrationProgress(status.progress, status.message);
+      if (status.state === "done") {
+        const newDir = status.new_dir || state.migrationNewDir;
+        applyMigratedDir(newDir);
+        setMigrationProgress(100, "日志目录迁移完成。");
+        state.migrationPollTimer = window.setTimeout(() => {
+          closeMigrationModal();
+          toast("日志目录已迁移。");
+          refreshPathsStatus();
+        }, 420);
+        return;
+      }
+      if (status.state === "error") {
+        closeMigrationModal();
+        toast(status.message || "日志目录迁移失败", true);
+        await refreshPathsStatus();
+        state.logDirValue = $("logDir").value || state.logDirValue;
+        state.baseConfig = state.baseConfig || {};
+        state.baseConfig.logging = state.baseConfig.logging || {};
+        state.baseConfig.logging.dir = state.logDirValue;
+        return;
+      }
+      if (status.state === "canceled") {
+        closeMigrationModal();
+        return;
+      }
+      state.migrationPollTimer = window.setTimeout(pollMigration, 160);
+    } catch (error) {
+      closeMigrationModal();
+      toast(`读取迁移进度失败：${error}`, true);
+      refreshPathsStatus();
+    }
+  }
+
+  async function cancelMigration() {
+    const id = state.migrationId;
+    const wasDone = state.migrationState === "done";
+    const wasStarting = !id && state.migrationState === "running";
+    window.clearTimeout(state.migrationPollTimer);
+    state.migrationPollTimer = null;
+    closeMigrationModal();
+    if (!id) {
+      if (wasStarting) state.migrationCancelPending = true;
+      return;
+    }
+    if (wasDone) {
+      toast("日志目录已迁移。");
+      refreshPathsStatus();
+      return;
+    }
+    try {
+      await api().cancel_log_migration(id);
+      await delay(220);
+      const status = await api().migration_status(id);
+      if (status && status.ok && status.state === "done") {
+        applyMigratedDir(status.new_dir || state.migrationNewDir);
+        toast("日志目录已迁移。");
+      } else {
+        toast("已取消，日志目录未修改。");
+      }
+    } catch (error) {
+      toast("已取消，日志目录未修改。");
+    }
+    refreshPathsStatus();
+  }
+
+  async function openDataDir() {
+    try {
+      const result = await api().open_data_dir();
+      if (!result || !result.ok) {
+        toast((result && result.error) || "无法打开数据目录", true);
+      }
+    } catch (error) {
+      toast(`无法打开数据目录：${error}`, true);
     }
   }
 
@@ -840,15 +1257,14 @@
     }
   }
 
-  async function openRepo(issues) {
+  async function openRepo() {
     const repo = ($("repoUrl").value || "").trim();
     if (!repo) {
-      toast("请先填写仓库地址", true);
+      toast("仓库地址尚未读取", true);
       return;
     }
-    const target = issues ? `${repo.replace(/\/+$/, "")}/issues/new` : repo;
     try {
-      const result = await api().open_url(target);
+      const result = await api().open_url(repo);
       if (!result || !result.ok) {
         toast((result && result.error) || "无法打开链接", true);
       }
@@ -857,21 +1273,62 @@
     }
   }
 
+  async function copyRepoUrl() {
+    const repo = ($("repoUrl").value || "").trim();
+    if (!repo) {
+      toast("仓库地址尚未读取", true);
+      return;
+    }
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        await navigator.clipboard.writeText(repo);
+      } else {
+        const helper = document.createElement("textarea");
+        helper.value = repo;
+        helper.style.position = "fixed";
+        helper.style.opacity = "0";
+        document.body.appendChild(helper);
+        helper.select();
+        document.execCommand("copy");
+        helper.remove();
+      }
+      toast("仓库地址已复制");
+    } catch (error) {
+      toast(`复制失败：${error}`, true);
+    }
+  }
+
   function renderPlusAction(snapshot) {
     state.lastSnapshot = snapshot;
     const running = Boolean(snapshot.running);
     const wasRunning = state.plusRunning;
     state.plusRunning = running;
+    if (running) state.plusStarting = false;
     const button = $("plusActionBtn");
     if (!button) return;
+    const starting = state.plusStarting;
     $("plusActionKicker").textContent = running
       ? "RUNNING / LIVE"
-      : "READY / ARMED";
-    $("plusActionSub").textContent = running ? "点击停止" : "点击启动";
-    button.setAttribute("aria-label", running ? "停止运行" : "开始运行");
+      : starting
+        ? "STARTING / QUEUED"
+        : "READY / IDLE";
+    $("plusActionSub").textContent = running
+      ? "点击停止"
+      : starting
+        ? "正在启动"
+        : "点击启动";
+    button.setAttribute(
+      "aria-label",
+      running ? "停止运行" : starting ? "正在启动" : "开始运行",
+    );
     button.classList.toggle("is-running", running);
+    button.classList.toggle("is-starting", starting);
 
     if (state.plusAnimating) return;
+    if (starting) {
+      if (state.plusRendered !== "启动中") animatePlusText("启动中", true);
+      return;
+    }
     const text = running
       ? state.plusHover
         ? "停止"
@@ -886,6 +1343,8 @@
   function animatePlusText(text, glitch = true) {
     const element = $("plusActionText");
     if (!element) return;
+    const isStat = text.includes("次 /");
+    element.classList.toggle("is-stat", isStat);
     const token = state.plusAnimToken + 1;
     state.plusAnimToken = token;
     state.plusRendered = text;
@@ -1034,6 +1493,10 @@
     button.addEventListener("pointerenter", (event) => {
       state.plusHover = true;
       button.classList.add("is-hover");
+      if (state.plusStarting) {
+        runPlusBurst(10, event.clientX, event.clientY);
+        return;
+      }
       if (state.plusRunning) {
         animatePlusText("停止", true);
         runPlusBurst(10, event.clientX, event.clientY);
@@ -1045,6 +1508,7 @@
     button.addEventListener("pointerleave", () => {
       state.plusHover = false;
       button.classList.remove("is-hover");
+      if (state.plusStarting) return;
       if (state.plusRunning && state.lastSnapshot) {
         animatePlusText(
           `${state.lastSnapshot.success_count || 0} 次 / ${state.lastSnapshot.amount || "0.00"} 元`,
@@ -1053,7 +1517,7 @@
       }
     });
     button.addEventListener("click", async (event) => {
-      if (state.plusAnimating) return;
+      if (state.plusAnimating || state.plusStarting) return;
       state.plusHover = false;
       button.classList.remove("is-hover");
       runPlusBurst(state.plusRunning ? 54 : 72, event.clientX, event.clientY);
@@ -1067,8 +1531,24 @@
           state.plusRendered = "";
         }
       } else {
+        state.plusStarting = true;
+        state.plusStartingAt = Date.now();
         animatePlusText("启动中", true);
-        await attemptStart(collectConfig(), 0);
+        const started = await attemptStart(collectConfig(), 0);
+        if (!started) {
+          state.plusStarting = false;
+          state.plusRendered = "";
+          if (state.lastSnapshot) renderPlusAction(state.lastSnapshot);
+          return;
+        }
+        // 启动成功后保持“启动中”，直到轮询确认运行状态；
+        // 若进程立刻退出，5 秒后回到“开始”。
+        window.setTimeout(() => {
+          if (state.plusRunning || !state.plusStarting) return;
+          if (Date.now() - state.plusStartingAt < 5000) return;
+          state.plusStarting = false;
+          if (state.lastSnapshot) renderPlusAction(state.lastSnapshot);
+        }, 5000);
       }
     });
   }
@@ -1308,11 +1788,6 @@
     $("startBtn").disabled = running;
     $("startBtn").textContent = running ? "运行中" : "开始";
     $("stopBtn").disabled = !running;
-    $("configForm")
-      .querySelectorAll("input, select, button")
-      .forEach((element) => {
-        element.disabled = running;
-      });
 
     const pending = normalizeApproval(snapshot.pending_approval);
     state.pendingApproval = pending;
@@ -1592,7 +2067,6 @@
 
   function appendLineDom(text) {
     const log = $("log");
-    const nearBottom = log.scrollHeight - log.scrollTop - log.clientHeight < 30;
     const line = document.createElement("div");
     line.className = "log-line";
     const cls = lineClass(text);
@@ -1602,7 +2076,7 @@
     while (log.childElementCount > 3000) {
       log.removeChild(log.firstElementChild);
     }
-    if (nearBottom) log.scrollTop = log.scrollHeight;
+    log.scrollTop = log.scrollHeight;
   }
 
   function appendLine(text) {
@@ -1628,57 +2102,215 @@
     log.scrollTop = log.scrollHeight;
   }
 
-  function setupLogSignal() {
-    const canvas = $("logSignal");
+  const fireworks = {
+    canvas: null,
+    ctx: null,
+    width: 0,
+    height: 0,
+    dpr: 1,
+    active: false,
+    reduced: false,
+    raf: null,
+    lastFrame: 0,
+    nextSpawn: 0,
+    rockets: [],
+    particles: [],
+    colors: ["#ffb31f", "#ffd166", "#ff8c42", "#f6e7b4", "#e9a23b"],
+  };
+
+  function setupFireworks() {
+    const canvas = $("logFireworks");
     if (!canvas || !canvas.getContext) return;
-    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
-      return;
+    fireworks.canvas = canvas;
+    fireworks.ctx = canvas.getContext("2d");
+    fireworks.reduced = Boolean(
+      window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+    resizeFireworks();
+    if (window.ResizeObserver) {
+      new ResizeObserver(resizeFireworks).observe(canvas.parentElement);
+    } else {
+      window.addEventListener("resize", resizeFireworks);
     }
-    const context = canvas.getContext("2d");
-    const width = canvas.width;
-    const height = canvas.height;
-    const middle = (height - 1) / 2;
-    let raf = null;
-
-    const draw = (progress) => {
-      context.clearRect(0, 0, width, height);
-      const sweep = Math.min(width - 1, Math.floor(progress * width));
-      for (let x = 0; x < width; x += 2) {
-        const taper = Math.sin((x / (width - 1)) * Math.PI);
-        const wave = Math.sin(x * 0.33 - progress * Math.PI * 4);
-        const y = Math.round(middle + wave * (middle - 1) * taper);
-        context.fillStyle =
-          x <= sweep ? "rgba(255, 250, 0, 0.92)" : "rgba(255, 250, 0, 0.24)";
-        context.fillRect(x, y, 1, 1);
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopFireworks();
+      } else if (fireworks.active && !fireworks.reduced) {
+        startFireworks();
       }
-      context.fillStyle = "rgba(255, 250, 0, 0.45)";
-      context.fillRect(sweep, 0, 1, height);
-    };
+    });
+  }
 
-    const pulse = () => {
-      const panel = $("panel-log");
-      if (document.hidden || !panel || !panel.classList.contains("active")) return;
-      const started = performance.now();
-      const duration = 1100;
-      canvas.classList.add("active");
-      const frame = (now) => {
-        const progress = Math.min(1, (now - started) / duration);
-        draw(progress);
-        if (progress < 1) {
-          raf = requestAnimationFrame(frame);
-          return;
-        }
-        window.setTimeout(() => {
-          context.clearRect(0, 0, width, height);
-          canvas.classList.remove("active");
-        }, 260);
-      };
-      window.cancelAnimationFrame(raf);
-      raf = requestAnimationFrame(frame);
-    };
+  function resizeFireworks() {
+    if (!fireworks.canvas || !fireworks.ctx) return;
+    const rect = fireworks.canvas.parentElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const changed =
+      Math.round(rect.width) !== Math.round(fireworks.width) ||
+      Math.round(rect.height) !== Math.round(fireworks.height) ||
+      dpr !== fireworks.dpr;
+    fireworks.width = rect.width;
+    fireworks.height = rect.height;
+    fireworks.dpr = dpr;
+    if (changed) {
+      fireworks.canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      fireworks.canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      fireworks.ctx.imageSmoothingEnabled = false;
+    }
+  }
 
-    window.setTimeout(pulse, 1200);
-    window.setInterval(pulse, 5200);
+  function setFireworksActive(active) {
+    fireworks.active = Boolean(active);
+    if (active && !fireworks.reduced) {
+      startFireworks();
+    } else {
+      stopFireworks();
+      clearFireworks();
+    }
+  }
+
+  function startFireworks() {
+    if (fireworks.reduced) return;
+    if (fireworks.raf) return;
+    const now = performance.now();
+    fireworks.lastFrame = now;
+    if (!fireworks.nextSpawn) fireworks.nextSpawn = now + 500;
+    fireworks.raf = requestAnimationFrame(fireworksTick);
+  }
+
+  function stopFireworks() {
+    if (fireworks.raf) cancelAnimationFrame(fireworks.raf);
+    fireworks.raf = null;
+  }
+
+  function clearFireworks() {
+    if (fireworks.canvas && fireworks.ctx) {
+      fireworks.ctx.setTransform(1, 0, 0, 1, 0, 0);
+      fireworks.ctx.clearRect(0, 0, fireworks.canvas.width, fireworks.canvas.height);
+    }
+    fireworks.rockets = [];
+    fireworks.particles = [];
+    fireworks.nextSpawn = 0;
+  }
+
+  function fireworksTick(now) {
+    if (!fireworks.active || fireworks.reduced) return;
+    const delta = Math.min(0.06, (now - (fireworks.lastFrame || now)) / 1000);
+    fireworks.lastFrame = now;
+    if (now >= fireworks.nextSpawn) {
+      spawnFireworkRocket(now);
+      fireworks.nextSpawn = now + 1200 + Math.random() * 1300;
+    }
+    for (const rocket of fireworks.rockets) {
+      rocket.age += delta;
+      rocket.y -= rocket.speed * delta;
+      if (Math.random() < 0.8) {
+        fireworks.particles.push({
+          x: rocket.x + (Math.random() - 0.5) * 4,
+          y: rocket.y + 2,
+          vx: (Math.random() - 0.5) * 16,
+          vy: 20 + Math.random() * 26,
+          gravity: 20,
+          life: 0.36,
+          maxLife: 0.36,
+          size: Math.random() < 0.5 ? 3 : 2,
+          color: Math.random() < 0.4 ? "#ffd166" : "#f6e7b4",
+        });
+      }
+      if (rocket.y <= rocket.targetY) {
+        explodeFirework(rocket);
+        rocket.dead = true;
+      }
+    }
+    fireworks.rockets = fireworks.rockets.filter((rocket) => !rocket.dead);
+    for (const particle of fireworks.particles) {
+      particle.x += particle.vx * delta;
+      particle.y += particle.vy * delta;
+      particle.vy += (particle.gravity || 26) * delta;
+      particle.vx *= 0.992;
+      particle.life -= delta;
+    }
+    fireworks.particles = fireworks.particles.filter(
+      (particle) => particle.life > 0,
+    );
+    drawFireworks();
+    fireworks.raf = requestAnimationFrame(fireworksTick);
+  }
+
+  function spawnFireworkRocket(now) {
+    const width = fireworks.width || 800;
+    const height = fireworks.height || 400;
+    fireworks.rockets.push({
+      x: width * (0.16 + Math.random() * 0.68),
+      y: height + 4,
+      targetY: height * (0.24 + Math.random() * 0.3),
+      speed: 115 + Math.random() * 70,
+      age: 0,
+      color: "#f6e7b4",
+    });
+  }
+
+  function explodeFirework(rocket) {
+    // 三种爆炸形态：0 紧凑圆爆，1 慢落柳枝，2 内外双环。
+    const type = Math.floor(Math.random() * 3);
+    const colorA = fireworks.colors[Math.floor(Math.random() * fireworks.colors.length)];
+    const colorB = fireworks.colors[Math.floor(Math.random() * fireworks.colors.length)];
+    const count = type === 2 ? 64 : type === 1 ? 42 : 48;
+    for (let index = 0; index < count; index += 1) {
+      const angle = (Math.PI * 2 * index) / count + Math.random() * 0.08;
+      const ring = type === 2 && index % 2 ? 0.58 : 1;
+      const speed = (40 + Math.random() * 72) * ring;
+      fireworks.particles.push({
+        x: rocket.x,
+        y: rocket.y,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed,
+        gravity: type === 1 ? 10 : type === 2 ? 26 : 34,
+        life: type === 1 ? 1.4 + Math.random() * 0.9 : 0.9 + Math.random() * 0.7,
+        maxLife: type === 1 ? 2.3 : 1.6,
+        size: type === 1 ? 4 : type === 2 ? 2 : 3,
+        color: index % 3 === 0 ? colorB : colorA,
+      });
+    }
+    // 爆心短暂亮块，让烟花在深色日志底上更醒目。
+    fireworks.particles.push({
+      x: rocket.x,
+      y: rocket.y,
+      vx: 0,
+      vy: 0,
+      gravity: 0,
+      life: 0.22,
+      maxLife: 0.22,
+      size: 6,
+      color: "#fff6c2",
+    });
+  }
+
+  function drawFireworks() {
+    const ctx = fireworks.ctx;
+    if (!ctx || !fireworks.canvas) return;
+    const canvas = fireworks.canvas;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(fireworks.dpr, 0, 0, fireworks.dpr, 0, 0);
+    for (const particle of fireworks.particles) {
+      ctx.globalAlpha = Math.max(0, Math.min(1, particle.life / particle.maxLife)) * 0.9;
+      ctx.fillStyle = particle.color;
+      ctx.fillRect(
+        Math.round(particle.x),
+        Math.round(particle.y),
+        particle.size,
+        particle.size,
+      );
+    }
+    for (const rocket of fireworks.rockets) {
+      ctx.globalAlpha = Math.min(1, rocket.age * 6) * 0.9;
+      ctx.fillStyle = rocket.color;
+      ctx.fillRect(Math.round(rocket.x), Math.round(rocket.y), 3, 5);
+    }
+    ctx.globalAlpha = 1;
   }
 
   function setupPacman() {
@@ -1693,6 +2325,7 @@
     const styles = getComputedStyle(document.documentElement);
     pacman.colors.body =
       styles.getPropertyValue("--ef-signal").trim() || "#ffb31f";
+    pacman.colors.bodyLarge = "#e39a2b";
     pacman.colors.eye = styles.getPropertyValue("--ef-ink").trim() || "#161616";
     resizePacman();
     if (window.ResizeObserver) {
@@ -1734,7 +2367,7 @@
     pacman.width = rect.width;
     pacman.height = rect.height;
     pacman.dpr = dpr;
-    pacman.laneY = Math.max(16, rect.height - 13);
+    pacman.laneY = pacmanMetrics().laneY;
     if (changed) {
       pacman.canvas.width = Math.max(1, Math.round(rect.width * dpr));
       pacman.canvas.height = Math.max(1, Math.round(rect.height * dpr));
@@ -1742,6 +2375,35 @@
       if (pacman.running && !pacman.reduced) {
         startPacmanCycle(performance.now());
       }
+    }
+  }
+
+  function pacmanMetrics() {
+    const large = pacman.mode === "large";
+    // 大型模式让玩家与金币都超过卡片高度的一半，像素块随卡片高度整体放大，
+    // 与背景 8px 点阵保持同一套粗颗粒视觉。
+    const coinUnit = large
+      ? Math.max(6, Math.round((pacman.height * 0.52) / 8))
+      : 2;
+    // 小吃豆人：金币最宽 14px、吃豆人直径 24px（约 58%）。大模式沿用同一比例
+    // 放大吃豆人，保证最宽的金币也能完整落进嘴里。
+    const playerSize = large ? Math.max(96, (coinUnit * 8) / 0.58) : 24;
+    const playerBlock = large ? coinUnit : 2;
+    const laneY = large
+      ? Math.max(30, pacman.height - playerSize / 2 - 2)
+      : Math.max(16, pacman.height - 13);
+    return { large, playerSize, playerBlock, coinUnit, laneY };
+  }
+
+  function setPacmanMode(mode) {
+    const next = mode === "large" ? "large" : "small";
+    if (next === pacman.mode) return;
+    pacman.mode = next;
+    pacman.laneY = pacmanMetrics().laneY;
+    if (pacman.running) {
+      startPacmanCycle(performance.now());
+    } else {
+      clearPacman();
     }
   }
 
@@ -1774,19 +2436,76 @@
     pacman.phase = "spawn";
     pacman.phaseStart = now;
     pacman.lastFrame = now;
-    pacman.playerX = -18;
     pacman.particles = [];
-    pacman.coinCount = pacman.width < 560 ? 4 : 6;
+    pacman.chompUntil = 0;
+    pacman.coinCount =
+      pacman.mode === "large" ? 4 : pacman.width < 560 ? 4 : 6;
     pacman.speed = Math.max(95, Math.min(185, pacman.width / 6.2));
+    const metrics = pacmanMetrics();
     const spacing = pacman.width / (pacman.coinCount + 1);
+    pacman.coinSpacing = spacing;
+    pacman.startX = PACMAN_START_X;
+    pacman.playerX = pacman.startX;
+    pacman.actionShift =
+      pacman.mode === "large"
+        ? metrics.coinUnit * PACMAN_ACTION_SHIFT_CELLS
+        : 0;
+    pacman.biteHold = Math.min(
+      spacing / 2 - 1,
+      Math.min(
+        PACMAN_BITE_HOLD_MAX,
+        Math.max(PACMAN_BITE_HOLD_MIN, spacing * PACMAN_BITE_HOLD_RATIO),
+      ),
+    );
+    pacman.mouthLead = Math.min(
+      PACMAN_MOUTH_LEAD_MAX,
+      Math.max(PACMAN_MOUTH_LEAD_MIN, spacing * PACMAN_MOUTH_LEAD_RATIO),
+    );
+    pacman.startLead =
+      pacman.mode === "large"
+        ? ((metrics.coinUnit * PACMAN_START_LEAD_CELLS) / pacman.speed) * 1000
+        : 0;
+    // 入场等待不能为负；大模式再叠加金币停留时间，使每枚金币的可视时长延长。
+    pacman.runStartAt =
+      now +
+      Math.max(
+        0,
+        160 + (pacman.coinCount - 1) * 130 + 300 - pacman.startLead,
+      ) +
+      (pacman.mode === "large" ? PACMAN_COIN_HOLD_MS : 0);
+    // 退出边界用吃豆人半径兜底：整只离开画布后才进入停顿，避免右边界突然消失。
+    pacman.exitX = pacman.width + metrics.playerSize / 2 + 4;
+    // 金币整体右移量：不改变间距，只整体平移；窄窗口时收敛到最右金币仍完整可见。
+    const coinHalf = metrics.coinUnit * 4;
+    const wantedShift =
+      metrics.coinUnit * PACMAN_COIN_RIGHT_CELLS -
+      spacing * PACMAN_COIN_SHIFT_RATIO;
+    const maxShift = Math.max(
+      0,
+      pacman.width - coinHalf - 6 - spacing * pacman.coinCount,
+    );
+    const coinShift =
+      pacman.mode === "large" ? Math.min(wantedShift, maxShift) : 0;
     pacman.coins = [];
     for (let index = 0; index < pacman.coinCount; index += 1) {
+      const x = spacing * (index + 1) + coinShift;
+      const reachMs =
+        ((x -
+          pacman.startX -
+          pacman.mouthLead -
+          pacman.actionShift +
+          pacman.biteHold) /
+          pacman.speed) *
+        1000;
       pacman.coins.push({
-        x: spacing * (index + 1),
-        y: pacman.laneY,
+        x,
+        y: metrics.laneY,
         spawnAt: now + 160 + index * 130,
         eaten: false,
-        spin: index * 0.23,
+        // 旋转时钟锁定实际吃掉时刻：最宽帧（正面）覆盖嘴部最大张开
+        // 与闭嘴起始的那几帧；440ms 转一圈，每帧 110ms。
+        spinAt:
+          pacman.runStartAt + reachMs - 110 - Math.ceil(reachMs / 440) * 440,
       });
     }
   }
@@ -1811,21 +2530,28 @@
     pacman.lastFrame = now;
 
     if (pacman.phase === "spawn") {
-      const last = pacman.coins[pacman.coins.length - 1];
-      if (!last || now >= last.spawnAt + 300) {
+      if (now >= pacman.runStartAt) {
         pacman.phase = "run";
         pacman.phaseStart = now;
-        pacman.playerX = -18;
+        pacman.playerX = pacman.startX;
       }
     } else if (pacman.phase === "run") {
-      pacman.playerX = -18 + pacman.speed * ((now - pacman.phaseStart) / 1000);
+      pacman.playerX =
+        pacman.startX + pacman.speed * ((now - pacman.phaseStart) / 1000);
       for (const coin of pacman.coins) {
-        if (!coin.eaten && pacman.playerX >= coin.x - 2) {
+        // 嘴部相位整体提前 mouthLead，金币在峰值后稍晚一点消失，
+        // 保证闭嘴第一帧仍有金币，且第一枚不会等到中点才张嘴。
+        const biteX =
+          coin.x - pacman.mouthLead - pacman.actionShift + pacman.biteHold;
+        if (!coin.eaten && pacman.playerX >= biteX) {
           coin.eaten = true;
+          if (pacman.mode !== "large") {
+            pacman.chompUntil = now + 170;
+          }
           spawnCoinBurst(coin.x, coin.y);
         }
       }
-      if (pacman.playerX > pacman.width + 20) {
+      if (pacman.playerX > pacman.exitX) {
         pacman.phase = "pause";
         pacman.phaseStart = now;
       }
@@ -1848,65 +2574,143 @@
     ctx.clearRect(0, 0, canvas.width, canvas.height);
     ctx.setTransform(pacman.dpr, 0, 0, pacman.dpr, 0, 0);
     ctx.imageSmoothingEnabled = false;
+    const metrics = pacmanMetrics();
 
     if (pacman.phase !== "pause") {
+      ctx.globalAlpha = metrics.large ? 0.3 : 1;
       for (const coin of pacman.coins) {
         if (coin.eaten) continue;
         const age = now - coin.spawnAt;
         if (age < 0) continue;
         const progress = Math.min(1, age / 260);
         const scale = 0.35 + 0.65 * (1 - Math.pow(1 - progress, 3));
-        const lift = (1 - progress) * 6;
-        const frame = Math.floor((now + coin.spin * 1000) / 110) % 4;
-        drawPacmanCoin(ctx, coin.x, coin.y - lift, scale, frame);
+        const lift = (1 - progress) * (metrics.coinUnit * 3);
+        const cycle = (((now - coin.spinAt) % 440) + 440) % 440;
+        const frame = Math.floor(cycle / 110) % 4;
+        drawPacmanCoin(
+          ctx,
+          coin.x,
+          coin.y - lift,
+          scale,
+          frame,
+          metrics.coinUnit,
+        );
       }
+      ctx.globalAlpha = 1;
     }
 
     if (pacman.phase === "run") {
       const mouth = Math.floor(now / 90) % 3;
-      drawPacmanSprite(ctx, pacman.playerX, pacman.laneY, 24, mouth);
+      const mouthAngle = metrics.large ? pacmanMouthAngle() : null;
+      // 入场淡入：从 0 逐渐到正常透明度，衔接左侧边界。
+      const fade = metrics.large
+        ? Math.min(
+            1,
+            Math.max(0, (now - pacman.phaseStart) / PACMAN_ENTRANCE_FADE_MS),
+          )
+        : 1;
+      ctx.globalAlpha = (metrics.large ? 0.5 : 1) * fade;
+      drawPacmanSprite(
+        ctx,
+        pacman.playerX,
+        metrics.laneY,
+        metrics.playerSize,
+        mouth,
+        metrics.playerBlock,
+        mouthAngle,
+      );
+      ctx.globalAlpha = 1;
     }
 
+    ctx.globalAlpha = metrics.large ? 0.24 : 1;
     drawCoinParticles(ctx);
+    ctx.globalAlpha = 1;
   }
 
-  function drawPacmanSprite(ctx, cx, cy, size, mouthFrame) {
-    const block = 2;
+  function pacmanMouthAngle() {
+    const coins = pacman.coins;
+    if (!coins.length) return 0.62;
+    // 对称等速：中点为闭合、峰值在金币前方 mouthLead 处，闭嘴首帧即峰值。
+    // 相位整体提前后，第一枚金币更早开始张嘴，节奏不落后。
+    const half = Math.max(12, pacman.coinSpacing / 2);
+    const phaseX = pacman.playerX + pacman.mouthLead + pacman.actionShift;
+    let nearest = Infinity;
+    for (const coin of coins) {
+      nearest = Math.min(nearest, Math.abs(phaseX - coin.x));
+    }
+    const progress = Math.max(0, 1 - nearest / half);
+    return PACMAN_MOUTH_MAX * progress;
+  }
+
+  function drawPacmanSprite(ctx, cx, cy, size, mouthFrame, block, mouthAngle = null) {
     const radius = size / 2;
-    const mouth = [0.08, 0.35, 0.62][mouthFrame % 3];
-    ctx.fillStyle = pacman.colors.body;
+    const large = pacman.mode === "large";
+    const closed = mouthAngle !== null ? mouthAngle <= 0.02 : mouthFrame >= 3;
+    const mouth =
+      mouthAngle !== null
+        ? mouthAngle
+        : (large
+            ? [0.38, 0.62, 0.88]
+            : [0.08, 0.35, 0.62])[mouthFrame % 3];
+    const bodyAlpha = ctx.globalAlpha;
+    ctx.fillStyle = large ? pacman.colors.bodyLarge : pacman.colors.body;
     for (let y = -radius; y < radius; y += block) {
       for (let x = -radius; x < radius; x += block) {
         const dx = x + block / 2;
         const dy = y + block / 2;
         if (dx * dx + dy * dy > radius * radius) continue;
         const angle = Math.atan2(dy, dx);
-        if (dx > 0 && Math.abs(angle) < mouth) continue;
+        if (!closed && dx > 0 && Math.abs(angle) < mouth) continue;
         ctx.fillRect(Math.round(cx + x), Math.round(cy + y), block, block);
       }
     }
+    // 大眼睛单独加深，让大型半透明精灵仍能被一眼识别。
+    ctx.globalAlpha = large ? Math.min(1, bodyAlpha * 1.6) : bodyAlpha;
+    const eyeBlock = large ? block * 2 : block;
+    const eyeX =
+      pacman.mode === "large" ? cx - size * 0.13 : cx - block * 1.5;
+    const eyeY =
+      pacman.mode === "large" ? cy - size * 0.3 : cy - block * 4;
     ctx.fillStyle = pacman.colors.eye;
-    ctx.fillRect(Math.round(cx - 3), Math.round(cy - 9), 2, 2);
+    ctx.fillRect(Math.round(eyeX), Math.round(eyeY), eyeBlock, eyeBlock);
+    ctx.globalAlpha = bodyAlpha;
   }
 
-  function drawPacmanCoin(ctx, cx, cy, scale, frame) {
-    const widths = [
-      [6, 12, 14, 14, 14, 14, 12, 6],
-      [4, 8, 10, 10, 10, 10, 8, 4],
-      [1, 3, 4, 4, 4, 4, 3, 1],
-      [4, 8, 10, 10, 10, 10, 8, 4],
-    ][frame % 4];
+  function drawPacmanCoin(ctx, cx, cy, scale, frame, unit) {
+    const large = pacman.mode === "large";
+    const widths = (large
+      ? [
+          [2, 5, 7, 8, 8, 7, 5, 2],
+          [2, 4, 6, 6, 6, 6, 4, 2],
+          [1, 1, 2, 2, 2, 2, 1, 1],
+          [2, 4, 6, 6, 6, 6, 4, 2],
+        ]
+      : [
+          [3, 6, 7, 7, 7, 7, 6, 3],
+          [2, 4, 5, 5, 5, 5, 4, 2],
+          [1, 1, 2, 2, 2, 2, 1, 1],
+          [2, 4, 5, 5, 5, 5, 4, 2],
+        ])[frame % 4];
     ctx.save();
     ctx.translate(Math.round(cx), Math.round(cy));
     ctx.scale(scale, scale);
     ctx.fillStyle = pacman.colors.coin;
     for (let row = 0; row < widths.length; row += 1) {
-      const width = widths[row];
-      ctx.fillRect(-width / 2, -8 + row * 2, width, 2);
+      const width = widths[row] * unit;
+      ctx.fillRect(-width / 2, -4 * unit + row * unit, width, unit);
+    }
+    // 大型金币挖出方形中心孔，避免大尺寸下看起来像竖条。
+    if (large && frame % 4 !== 2) {
+      const alpha = ctx.globalAlpha;
+      ctx.globalAlpha = 1;
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fillRect(-unit, -unit, unit * 2, unit * 2);
+      ctx.globalCompositeOperation = "source-over";
+      ctx.globalAlpha = alpha;
     }
     if (frame % 4 === 0) {
       ctx.fillStyle = pacman.colors.shine;
-      ctx.fillRect(-3, -6, 2, 2);
+      ctx.fillRect(-unit * 1.5, -unit * 3, unit, unit);
     }
     ctx.restore();
   }
@@ -1962,7 +2766,7 @@
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `HongBaoHunter-log-${stamp}.txt`;
+    link.download = `Harvest-log-${stamp}.txt`;
     document.body.appendChild(link);
     link.click();
     link.remove();
@@ -2050,14 +2854,24 @@
   }
 
   function setTab(name) {
+    const previous = document.querySelector(".tab.active")?.dataset.tab || "";
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.classList.toggle("active", tab.dataset.tab === name);
     });
     document.querySelectorAll(".panel").forEach((panel) => {
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
+    setFireworksActive(name === "log");
+    if (previous === "config" && name !== "config") {
+      hideConfigNotice();
+      state.configNoticeDismissed = false;
+      discardScheduleDraftAndEdits();
+      discardQuietEdits();
+    }
+    if (name !== "config") hideConfigNotice();
     if (name === "stats") refreshStats();
     if (name === "config") {
+      state.configNoticeDismissed = false;
       refreshScheduleStatus(true);
     }
     if (name === "settings") {
@@ -2066,8 +2880,24 @@
   }
 
   function bindUi() {
+    // 时间控件内禁止起选：覆盖提示是生成内容，双击也不应选中相邻文字。
+    document.addEventListener("selectstart", (event) => {
+      const target = event.target;
+      if (target && target.closest && target.closest(".time-control")) {
+        event.preventDefault();
+      }
+    });
     document.querySelectorAll(".tab").forEach((tab) => {
       tab.addEventListener("click", () => setTab(tab.dataset.tab));
+    });
+    $("configApplyNoticeClose").addEventListener("click", () => {
+      state.configNoticeDismissed = true;
+      hideConfigNotice();
+    });
+    window.addEventListener("resize", () => {
+      if ($("configApplyNotice").classList.contains("show")) {
+        syncConfigNoticeOffset();
+      }
     });
 
     $("startBtn").addEventListener("click", async () => {
@@ -2122,19 +2952,20 @@
     $("scheduleRangeList").addEventListener("change", handleScheduleRangeInput);
     $("scheduleRangeList").addEventListener("click", handleScheduleRangeClick);
     $("addScheduleRangeBtn").addEventListener("click", addScheduleDraft);
+    initTimeInput($("quietStart"));
+    initTimeInput($("quietEnd"));
     $("quietStart").addEventListener("input", updateQuietCrossBadge);
     $("quietEnd").addEventListener("input", updateQuietCrossBadge);
-    $("quietStart").addEventListener("change", commitQuietRange);
-    $("quietEnd").addEventListener("change", commitQuietRange);
+    $("saveQuietBtn").addEventListener("click", saveQuietRange);
     $("clearQuietBtn").addEventListener("click", clearQuietRange);
     bindNumberGuard("cooldown", "cooldownError", 1, 3600, false);
     bindNumberGuard("maxHour", "maxHourError", 1, 10000, true);
     bindNumberGuard("maxDay", "maxDayError", 1, 10000, true);
 
-    $("chooseLogDirBtn").addEventListener("click", chooseLogDir);
+    $("logDir").addEventListener("click", chooseLogDir);
     $("openLogDirBtn").addEventListener("click", openLogDir);
-    $("openRepoBtn").addEventListener("click", () => openRepo(false));
-    $("openIssuesBtn").addEventListener("click", () => openRepo(true));
+    $("copyRepoBtn").addEventListener("click", copyRepoUrl);
+    $("openRepoBtn").addEventListener("click", openRepo);
 
     $("statsScope").querySelectorAll(".segment").forEach((button) => {
       button.addEventListener("click", () => {
@@ -2165,7 +2996,16 @@
         /* 忽略 */
       }
       scheduleConfigSave();
-      toast("布局已保存，重启应用后生效。");
+      showLayoutRestartHint();
+    });
+
+    $("pacmanModeChoice").addEventListener("click", (event) => {
+      const button = event.target.closest(".segment");
+      if (!button) return;
+      state.pacmanMode = button.dataset.pacman === "large" ? "large" : "small";
+      updatePacmanModeChoice();
+      setPacmanMode(state.pacmanMode);
+      scheduleConfigSave();
     });
 
     $("groupSummaryBtn").addEventListener("click", () => {
@@ -2190,7 +3030,8 @@
       }
     });
     bindNameTooltip();
-    setupLogSignal();
+    setupFireworks();
+    setFireworksActive($("panel-log").classList.contains("active"));
     setupPacman();
 
     $("clearLogBtn").addEventListener("click", clearLog);
@@ -2207,16 +3048,9 @@
 
     $("exportLogBtn").addEventListener("click", exportVisibleLog);
 
-    $("openDataBtn").addEventListener("click", async () => {
-      try {
-        const result = await api().open_data_dir();
-        if (!result || !result.ok) {
-          toast((result && result.error) || "无法打开数据目录", true);
-        }
-      } catch (error) {
-        toast(`无法打开数据目录：${error}`, true);
-      }
-    });
+    $("openDataBtn").addEventListener("click", openDataDir);
+    $("openDataDirBtn").addEventListener("click", openDataDir);
+    $("migrationCloseBtn").addEventListener("click", cancelMigration);
 
     $("approveBtn").addEventListener("click", () => resolveApproval(true));
     $("rejectBtn").addEventListener("click", () => resolveApproval(false));
@@ -2226,7 +3060,16 @@
     });
     $("exitTrayBtn").addEventListener("click", () => finishExit("tray"));
     $("exitQuitBtn").addEventListener("click", () => finishExit("quit"));
-    $("quitAppBtn").addEventListener("click", requestExit);
+  }
+
+  function showLayoutRestartHint() {
+    const hint = $("layoutRestartHint");
+    if (!hint) return;
+    window.clearTimeout(state.layoutRestartTimer);
+    hint.classList.add("show");
+    state.layoutRestartTimer = window.setTimeout(() => {
+      hint.classList.remove("show");
+    }, 3200);
   }
 
   async function refreshEnvironment() {
@@ -2307,6 +3150,10 @@
   }
 
   async function attemptStart(config, attempt) {
+    if (attempt === 0) {
+      discardScheduleDraftAndEdits();
+      discardQuietEdits();
+    }
     if (attempt === 0 && config.ui && config.ui.clear_log_on_run) clearLog();
     try {
       const result = await api().start_run(config);
@@ -2392,54 +3239,58 @@
     if (resolve) resolve({ ok, checked: $("confirmCheck").checked });
   }
 
-  const EXIT_PROMPT_TEXT =
-    "退出 HongBao Hunter？\n\n" +
-    "最小化到托盘后程序仍会继续运行；退出程序将停止当前运行。";
-
   function requestExit() {
+    if (state.exiting || !$("exitModal").classList.contains("hidden")) return;
     const ui = (state.baseConfig && state.baseConfig.ui) || {};
     const promptEnabled = $("exitPromptEnabled")
       ? $("exitPromptEnabled").checked
       : ui.exit_prompt_enabled !== false;
-    const closeQq = $("exitCloseQqDefault")
-      ? $("exitCloseQqDefault").checked
-      : Boolean(ui.exit_close_qq);
     const defaultAction = $("exitDefaultAction")
       ? $("exitDefaultAction").value
       : ui.exit_default_action || "quit";
     if (!promptEnabled) {
-      applyExitAction(defaultAction, closeQq);
+      applyExitAction(defaultAction, currentExitCloseQq());
       return;
     }
-    $("exitMessage").textContent = EXIT_PROMPT_TEXT;
-    $("exitCloseQq").checked = closeQq;
     $("exitRemember").checked = false;
     $("exitModal").classList.remove("hidden");
+  }
+
+  function currentExitCloseQq() {
+    if ($("exitCloseQqDefault")) return $("exitCloseQqDefault").checked;
+    const ui = (state.baseConfig && state.baseConfig.ui) || {};
+    return Boolean(ui.exit_close_qq);
   }
 
   window.hbRequestExit = () => requestExit();
 
   async function finishExit(action) {
-    const closeQq = $("exitCloseQq").checked;
-    const remember = $("exitRemember").checked;
-    $("exitModal").classList.add("hidden");
-    if (remember) {
-      const config = collectConfig();
-      config.ui.exit_prompt_enabled = false;
-      config.ui.exit_default_action = action;
-      config.ui.exit_close_qq = closeQq;
-      try {
-        const result = await api().save_config(config);
-        if (result && result.ok) {
-          state.baseConfig = config;
-        } else {
-          toast((result && result.error) || "退出偏好保存失败", true);
+    if (state.exiting) return;
+    state.exiting = true;
+    try {
+      const closeQq = currentExitCloseQq();
+      const remember = $("exitRemember").checked;
+      $("exitModal").classList.add("hidden");
+      if (remember) {
+        const config = collectConfig();
+        config.ui.exit_prompt_enabled = false;
+        config.ui.exit_default_action = action;
+        config.ui.exit_close_qq = closeQq;
+        try {
+          const result = await api().save_config(config);
+          if (result && result.ok) {
+            state.baseConfig = config;
+          } else {
+            toast((result && result.error) || "退出偏好保存失败", true);
+          }
+        } catch (error) {
+          toast(`退出偏好保存失败：${error}`, true);
         }
-      } catch (error) {
-        toast(`退出偏好保存失败：${error}`, true);
       }
+      await applyExitAction(action, closeQq);
+    } finally {
+      state.exiting = false;
     }
-    await applyExitAction(action, closeQq);
   }
 
   async function applyExitAction(action, closeQq) {
@@ -2481,6 +3332,8 @@
       pending: null,
       groups: [],
       mockTask: false,
+      migration: null,
+      migrationTimer: null,
     };
 
     function pushLine(text) {
@@ -2576,14 +3429,54 @@
           log_dir_custom: Boolean(config.logging && config.logging.dir),
           log_writable: true,
           log_error: "",
-          repo_url: (config.ui && config.ui.repo_url) || "",
+          repo_url: (config.ui && config.ui.repo_url) || "https://github.com/wanwubujichenchen/Harvest",
         };
       },
       async choose_log_dir() {
-        config.logging = config.logging || {};
-        config.logging.dir = "D:\\HongBaoHunter\\logs";
         pushLine("浏览器预览模式：已模拟选择日志目录。");
-        return { ok: true, log_dir: config.logging.dir, warnings: [] };
+        return { ok: true, log_dir: "D:\\Harvest\\logs" };
+      },
+      async migrate_log_dir(newDir) {
+        const id = `mock-${Date.now()}`;
+        runtime.migration = {
+          id,
+          progress: 0,
+          state: "running",
+          message: "正在迁移日志文件…",
+          new_dir: newDir,
+        };
+        window.clearInterval(runtime.migrationTimer);
+        runtime.migrationTimer = window.setInterval(() => {
+          const migration = runtime.migration;
+          if (!migration || migration.id !== id) return;
+          migration.progress = Math.min(100, migration.progress + 8);
+          if (migration.progress >= 100) {
+            migration.state = "done";
+            migration.message = "日志目录迁移完成。";
+            config.logging = config.logging || {};
+            config.logging.dir = newDir;
+            window.clearInterval(runtime.migrationTimer);
+            runtime.migrationTimer = null;
+          }
+        }, 120);
+        return { ok: true, migration_id: id, new_dir: newDir };
+      },
+      async migration_status(id) {
+        const migration = runtime.migration;
+        if (!migration || migration.id !== id) {
+          return { ok: false, error: "迁移任务不存在或已结束。" };
+        }
+        return { ok: true, ...migration };
+      },
+      async cancel_log_migration(id) {
+        const migration = runtime.migration;
+        if (migration && migration.id === id) {
+          migration.state = "canceled";
+          migration.message = "已取消日志目录迁移。";
+        }
+        window.clearInterval(runtime.migrationTimer);
+        runtime.migrationTimer = null;
+        return { ok: true };
       },
       async choose_qq_file() {
         config.platform = config.platform || {};
@@ -2625,7 +3518,7 @@
             registered: Boolean((config.startup || {}).enabled),
           },
           task: {
-            name: "HongBaoHunter-Schedule",
+            name: "Harvest-Schedule",
             registered: runtime.mockTask,
             checked: Boolean(includeTask),
           },
@@ -2776,7 +3669,7 @@
         cooldown_seconds: 3,
         max_actions_per_hour: 0,
         max_actions_per_day: 0,
-        quiet_hours: ["23:30-07:30"],
+        quiet_hours: [],
         candidate_ttl_seconds: 600,
         min_confidence: 0.98,
         allow_automatic: true,
@@ -2812,8 +3705,9 @@
         exit_default_action: "quit",
         exit_close_qq: false,
         clear_log_on_run: false,
-        repo_url: "https://github.com/wanwubujichenchen/HongBao-Hunter",
-        config_apply_mode: "next_run",
+        repo_url: "https://github.com/wanwubujichenchen/Harvest",
+        config_apply_mode: "immediate",
+        pacman_mode: "small",
         layout:
           typeof localStorage !== "undefined" &&
           localStorage.getItem("hb-layout") === "plus"

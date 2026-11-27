@@ -47,6 +47,25 @@ class RunnerThread(threading.Thread):
         if runner is not None:
             runner.stop()
 
+    def pause(self) -> None:
+        runner = self._runner
+        if runner is not None:
+            runner.pause()
+
+    def wait_paused(self, timeout: float) -> bool:
+        runner = self._runner
+        return bool(runner is not None and runner.wait_paused(timeout))
+
+    def resume(self) -> None:
+        runner = self._runner
+        if runner is not None:
+            runner.resume()
+
+    def update_log_dir(self, path: Path) -> None:
+        runner = self._runner
+        if runner is not None:
+            runner.logger.reopen(path)
+
     def run(self) -> None:
         try:
             comtypes.CoInitialize()
@@ -70,7 +89,7 @@ class RunnerThread(threading.Thread):
         try:
             acquire(f"MoneyCliker-{self.config.session.id}")
         except AlreadyRunning:
-            self._on_line("已有同会话实例在运行；请先停止另一个 HongBao Hunter 进程。")
+            self._on_line("已有同会话实例在运行；请先停止另一个 Harvest 进程。")
             return 2
         except OSError as exc:
             self._on_line(f"单实例检查失败: {exc}")

@@ -39,10 +39,11 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name="HongBaoHunter",
+    name="Harvest",
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
     console=False,
+    icon=str(frontend_dir / "harvest.ico"),
 )
