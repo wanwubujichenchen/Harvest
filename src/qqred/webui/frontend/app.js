@@ -54,6 +54,32 @@
 
   let toastTimer = null;
 
+  const pacman = {
+    canvas: null,
+    ctx: null,
+    width: 0,
+    height: 0,
+    dpr: 1,
+    laneY: 0,
+    running: false,
+    reduced: false,
+    raf: null,
+    phase: "idle",
+    phaseStart: 0,
+    lastFrame: 0,
+    playerX: -20,
+    speed: 140,
+    coinCount: 6,
+    coins: [],
+    particles: [],
+    colors: {
+      body: "#ffb31f",
+      coin: "#ffd166",
+      shine: "#fff6c2",
+      eye: "#1b1a17",
+    },
+  };
+
   document.addEventListener("DOMContentLoaded", () => {
     bindUi();
     if (window.pywebview && window.pywebview.api) {
@@ -1034,7 +1060,8 @@
       if (state.plusRunning) {
         animatePlusText("停止中", true);
         try {
-          await api().stop_run();
+          const result = await api().stop_run();
+          if (result && result.ok) setPacmanRunning(false);
         } catch (error) {
           toast(`停止失败：${error}`, true);
           state.plusRendered = "";
@@ -1276,6 +1303,7 @@
     renderScheduleCard(snapshot.schedule);
     renderGroupSummary(snapshot.groups, snapshot.window_status);
     renderPlusAction(snapshot);
+    setPacmanRunning(running);
 
     $("startBtn").disabled = running;
     $("startBtn").textContent = running ? "运行中" : "开始";
@@ -1653,6 +1681,271 @@
     window.setInterval(pulse, 5200);
   }
 
+  function setupPacman() {
+    const canvas = $("statusPacman");
+    if (!canvas || !canvas.getContext) return;
+    pacman.canvas = canvas;
+    pacman.ctx = canvas.getContext("2d");
+    pacman.reduced = Boolean(
+      window.matchMedia &&
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches,
+    );
+    const styles = getComputedStyle(document.documentElement);
+    pacman.colors.body =
+      styles.getPropertyValue("--ef-signal").trim() || "#ffb31f";
+    pacman.colors.eye = styles.getPropertyValue("--ef-ink").trim() || "#161616";
+    resizePacman();
+    if (window.ResizeObserver) {
+      new ResizeObserver(resizePacman).observe(canvas.parentElement);
+    } else {
+      window.addEventListener("resize", resizePacman);
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopPacmanLoop();
+      } else if (pacman.running && !pacman.reduced) {
+        startPacmanCycle(performance.now());
+      }
+    });
+    if (window.matchMedia) {
+      const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+      if (media.addEventListener) {
+        media.addEventListener("change", (event) => {
+          pacman.reduced = event.matches;
+          if (event.matches) {
+            setPacmanRunning(false);
+          } else if (state.lastSnapshot && state.lastSnapshot.running) {
+            setPacmanRunning(true);
+          }
+        });
+      }
+    }
+  }
+
+  function resizePacman() {
+    if (!pacman.canvas || !pacman.ctx) return;
+    const rect = pacman.canvas.parentElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const changed =
+      Math.round(rect.width) !== Math.round(pacman.width) ||
+      Math.round(rect.height) !== Math.round(pacman.height) ||
+      dpr !== pacman.dpr;
+    pacman.width = rect.width;
+    pacman.height = rect.height;
+    pacman.dpr = dpr;
+    pacman.laneY = Math.max(16, rect.height - 13);
+    if (changed) {
+      pacman.canvas.width = Math.max(1, Math.round(rect.width * dpr));
+      pacman.canvas.height = Math.max(1, Math.round(rect.height * dpr));
+      pacman.ctx.imageSmoothingEnabled = false;
+      if (pacman.running && !pacman.reduced) {
+        startPacmanCycle(performance.now());
+      }
+    }
+  }
+
+  function setPacmanRunning(running) {
+    if (!pacman.canvas) return;
+    if (pacman.reduced) {
+      pacman.running = false;
+      stopPacmanLoop();
+      clearPacman();
+      return;
+    }
+    if (running === pacman.running) return;
+    pacman.running = Boolean(running);
+    if (pacman.running) {
+      startPacmanCycle(performance.now());
+    } else {
+      stopPacmanLoop();
+      clearPacman();
+    }
+  }
+
+  function startPacmanCycle(now) {
+    window.cancelAnimationFrame(pacman.raf);
+    if (!pacman.width || !pacman.height) return;
+    preparePacmanRound(now);
+    pacman.raf = requestAnimationFrame(pacmanTick);
+  }
+
+  function preparePacmanRound(now) {
+    pacman.phase = "spawn";
+    pacman.phaseStart = now;
+    pacman.lastFrame = now;
+    pacman.playerX = -18;
+    pacman.particles = [];
+    pacman.coinCount = pacman.width < 560 ? 4 : 6;
+    pacman.speed = Math.max(95, Math.min(185, pacman.width / 6.2));
+    const spacing = pacman.width / (pacman.coinCount + 1);
+    pacman.coins = [];
+    for (let index = 0; index < pacman.coinCount; index += 1) {
+      pacman.coins.push({
+        x: spacing * (index + 1),
+        y: pacman.laneY,
+        spawnAt: now + 160 + index * 130,
+        eaten: false,
+        spin: index * 0.23,
+      });
+    }
+  }
+
+  function stopPacmanLoop() {
+    if (pacman.raf) window.cancelAnimationFrame(pacman.raf);
+    pacman.raf = null;
+  }
+
+  function clearPacman() {
+    if (!pacman.canvas || !pacman.ctx) return;
+    pacman.ctx.setTransform(1, 0, 0, 1, 0, 0);
+    pacman.ctx.clearRect(0, 0, pacman.canvas.width, pacman.canvas.height);
+    pacman.coins = [];
+    pacman.particles = [];
+    pacman.phase = "idle";
+  }
+
+  function pacmanTick(now) {
+    if (!pacman.running || pacman.reduced) return;
+    const delta = Math.min(0.06, (now - (pacman.lastFrame || now)) / 1000);
+    pacman.lastFrame = now;
+
+    if (pacman.phase === "spawn") {
+      const last = pacman.coins[pacman.coins.length - 1];
+      if (!last || now >= last.spawnAt + 300) {
+        pacman.phase = "run";
+        pacman.phaseStart = now;
+        pacman.playerX = -18;
+      }
+    } else if (pacman.phase === "run") {
+      pacman.playerX = -18 + pacman.speed * ((now - pacman.phaseStart) / 1000);
+      for (const coin of pacman.coins) {
+        if (!coin.eaten && pacman.playerX >= coin.x - 2) {
+          coin.eaten = true;
+          spawnCoinBurst(coin.x, coin.y);
+        }
+      }
+      if (pacman.playerX > pacman.width + 20) {
+        pacman.phase = "pause";
+        pacman.phaseStart = now;
+      }
+    } else if (pacman.phase === "pause") {
+      if (now - pacman.phaseStart > 620) {
+        preparePacmanRound(now);
+      }
+    }
+
+    updateCoinParticles(delta);
+    drawPacmanScene(now);
+    pacman.raf = requestAnimationFrame(pacmanTick);
+  }
+
+  function drawPacmanScene(now) {
+    const ctx = pacman.ctx;
+    const canvas = pacman.canvas;
+    if (!ctx || !canvas) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(pacman.dpr, 0, 0, pacman.dpr, 0, 0);
+    ctx.imageSmoothingEnabled = false;
+
+    if (pacman.phase !== "pause") {
+      for (const coin of pacman.coins) {
+        if (coin.eaten) continue;
+        const age = now - coin.spawnAt;
+        if (age < 0) continue;
+        const progress = Math.min(1, age / 260);
+        const scale = 0.35 + 0.65 * (1 - Math.pow(1 - progress, 3));
+        const lift = (1 - progress) * 6;
+        const frame = Math.floor((now + coin.spin * 1000) / 110) % 4;
+        drawPacmanCoin(ctx, coin.x, coin.y - lift, scale, frame);
+      }
+    }
+
+    if (pacman.phase === "run") {
+      const mouth = Math.floor(now / 90) % 3;
+      drawPacmanSprite(ctx, pacman.playerX, pacman.laneY, 24, mouth);
+    }
+
+    drawCoinParticles(ctx);
+  }
+
+  function drawPacmanSprite(ctx, cx, cy, size, mouthFrame) {
+    const block = 2;
+    const radius = size / 2;
+    const mouth = [0.08, 0.35, 0.62][mouthFrame % 3];
+    ctx.fillStyle = pacman.colors.body;
+    for (let y = -radius; y < radius; y += block) {
+      for (let x = -radius; x < radius; x += block) {
+        const dx = x + block / 2;
+        const dy = y + block / 2;
+        if (dx * dx + dy * dy > radius * radius) continue;
+        const angle = Math.atan2(dy, dx);
+        if (dx > 0 && Math.abs(angle) < mouth) continue;
+        ctx.fillRect(Math.round(cx + x), Math.round(cy + y), block, block);
+      }
+    }
+    ctx.fillStyle = pacman.colors.eye;
+    ctx.fillRect(Math.round(cx - 3), Math.round(cy - 9), 2, 2);
+  }
+
+  function drawPacmanCoin(ctx, cx, cy, scale, frame) {
+    const widths = [
+      [6, 12, 14, 14, 14, 14, 12, 6],
+      [4, 8, 10, 10, 10, 10, 8, 4],
+      [1, 3, 4, 4, 4, 4, 3, 1],
+      [4, 8, 10, 10, 10, 10, 8, 4],
+    ][frame % 4];
+    ctx.save();
+    ctx.translate(Math.round(cx), Math.round(cy));
+    ctx.scale(scale, scale);
+    ctx.fillStyle = pacman.colors.coin;
+    for (let row = 0; row < widths.length; row += 1) {
+      const width = widths[row];
+      ctx.fillRect(-width / 2, -8 + row * 2, width, 2);
+    }
+    if (frame % 4 === 0) {
+      ctx.fillStyle = pacman.colors.shine;
+      ctx.fillRect(-3, -6, 2, 2);
+    }
+    ctx.restore();
+  }
+
+  function spawnCoinBurst(x, y) {
+    for (let index = 0; index < 6; index += 1) {
+      const angle = (Math.PI * 2 * index) / 6 + Math.random() * 0.5;
+      pacman.particles.push({
+        x,
+        y,
+        vx: Math.cos(angle) * (35 + Math.random() * 35),
+        vy: Math.sin(angle) * (25 + Math.random() * 35) - 20,
+        life: 0.35,
+        maxLife: 0.35,
+      });
+    }
+  }
+
+  function updateCoinParticles(delta) {
+    for (const particle of pacman.particles) {
+      particle.x += particle.vx * delta;
+      particle.y += particle.vy * delta;
+      particle.vy += 260 * delta;
+      particle.life -= delta;
+    }
+    pacman.particles = pacman.particles.filter((particle) => particle.life > 0);
+  }
+
+  function drawCoinParticles(ctx) {
+    if (!pacman.particles.length) return;
+    ctx.save();
+    for (const particle of pacman.particles) {
+      ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
+      ctx.fillStyle = pacman.colors.coin;
+      ctx.fillRect(Math.round(particle.x), Math.round(particle.y), 2, 2);
+    }
+    ctx.restore();
+  }
+
   function exportVisibleLog() {
     const lines = state.logEntries.filter(matchesLogFilter);
     if (!lines.length) {
@@ -1812,7 +2105,8 @@
 
     $("stopBtn").addEventListener("click", async () => {
       try {
-        await api().stop_run();
+        const result = await api().stop_run();
+        if (result && result.ok) setPacmanRunning(false);
       } catch (error) {
         toast(`停止失败：${error}`, true);
       }
@@ -1897,6 +2191,7 @@
     });
     bindNameTooltip();
     setupLogSignal();
+    setupPacman();
 
     $("clearLogBtn").addEventListener("click", clearLog);
 
@@ -2018,6 +2313,7 @@
       if (result && result.ok) {
         clearStartHint();
         state.baseConfig = config;
+        setPacmanRunning(true);
         setTab("log");
         return true;
       }

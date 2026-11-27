@@ -51,11 +51,23 @@ main {
 }
 
 .status-grid {
+  position: relative;
+  isolation: isolate;
   grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .stats-deck {
   grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.status-pacman {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  opacity: 0.92;
 }
 
 .readout {
@@ -71,6 +83,10 @@ main {
 .readout > :not(.group-popover) {
   position: relative;
   z-index: 1;
+}
+
+.status-grid .readout > :not(.group-popover) {
+  z-index: 11;
 }
 
 .status-grid .readout::before,
@@ -96,6 +112,18 @@ main {
   background-position: 0 0, 0 -150%;
   background-repeat: repeat, no-repeat;
   animation: readout-live 10s steps(24) infinite;
+}
+
+.status-grid .readout::before {
+  background-image: radial-gradient(
+    circle at 1px 1px,
+    color-mix(in srgb, var(--ef-ink) 7%, transparent) 1px,
+    transparent 1.2px
+  );
+  background-size: 8px 8px;
+  background-position: 0 0;
+  background-repeat: repeat;
+  animation: none;
 }
 
 @keyframes readout-live {
@@ -1633,6 +1661,10 @@ label.check.span2 {
   }
 
   .log-signal {
+    display: none;
+  }
+
+  .status-pacman {
     display: none;
   }
 }

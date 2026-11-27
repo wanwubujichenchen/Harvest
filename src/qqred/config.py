@@ -241,8 +241,6 @@ class ScheduleConfig(BaseModel):
     enabled: bool = False
     days: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6, 7])
     ranges: list[str] = Field(default_factory=list)
-    # 旧字段，保留以兼容历史配置；调度器不再据此自动停止运行。
-    stop_outside: bool = False
     # 时间段结束后强制停止仍在运行的运行（包括手动启动的）。
     stop_manual: bool = False
     # 允许程序退出后由 Windows 任务计划在时间段开始时拉起。
