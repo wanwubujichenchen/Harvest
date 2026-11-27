@@ -4,36 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>HongBao Hunter · 红包猎手</title>
+  <script>
+    try {
+      if (localStorage.getItem("hb-layout") === "plus") {
+        document.documentElement.classList.add("layout-plus");
+      }
+    } catch (error) {
+      /* 忽略 */
+    }
+  </script>
   <link rel="stylesheet" href="endfield.css">
   <link rel="stylesheet" href="style.css">
 </head>
 <body class="ef ef-contours">
-  <div class="state-rail" id="stateRail" aria-hidden="true"><i></i><i></i><i></i></div>
-
-  <header class="app-header">
-    <div class="brand">
-      <div class="logo" aria-hidden="true">
-        <svg viewBox="0 0 40 40" role="img" aria-hidden="true">
-          <rect x="0.5" y="0.5" width="39" height="39" fill="#FFFEFA" stroke="#FFB31F" />
-          <path d="M7 11h26v19.5L20 35 7 30.5Z" fill="#161616" />
-          <path d="M7 11l13 9 13-9" fill="none" stroke="#FFB31F" stroke-width="2" />
-          <circle cx="20" cy="25" r="4.6" fill="#FFB31F" />
-          <path d="M18 23.2l2 2.4 2-2.4M20 25.6v2.8M18.2 27.2h3.6" fill="none" stroke="#161616" stroke-width="1.1" />
-          <path d="M3 6h4M6 3v4M37 6h-4M34 3v4M3 34h4M6 37v-4M37 34h-4M34 37v-4" stroke="#FFB31F" stroke-width="1.2" />
-        </svg>
-      </div>
-      <div class="brand-copy">
-        <span class="ef-eyebrow slash">HONGBAO HUNTER</span>
-        <h1>红包猎手</h1>
-      </div>
-    </div>
-    <div class="header-right">
-      <span id="versionText" class="ef-field header-version">v-</span>
-      <span id="statusPill" class="pill">未运行</span>
-      <button id="quitBtn" class="ef-btn small cmd-btn" type="button">退出</button>
-    </div>
-  </header>
-
   <main>
     <section class="status-grid" aria-label="运行概览">
       <article class="readout status-main">
@@ -55,15 +38,21 @@
           <ul id="groupPopoverList" class="group-popover-list"></ul>
         </div>
       </article>
-      <article class="readout">
+      <article class="readout readout-scan">
         <span class="readout-label"><span class="en">SCAN</span>最近扫描</span>
         <strong id="scanText" class="readout-value" data-full-name="">-</strong>
       </article>
       <article class="readout readout-amount">
         <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
         <strong id="statsText">0 次 / 0.00 元</strong>
+        <button id="plusActionBtn" class="plus-action" type="button" aria-label="开始运行">
+          <span id="plusActionKicker" class="plus-action-kicker">READY / ARMED</span>
+          <span id="plusActionText" class="plus-action-text">开始</span>
+          <span id="plusActionSub" class="plus-action-sub">点击启动</span>
+          <canvas id="plusParticles" class="plus-particles" aria-hidden="true"></canvas>
+        </button>
       </article>
-      <article class="readout">
+      <article class="readout readout-schedule">
         <span class="readout-label"><span class="en">SCHEDULE</span>定时</span>
         <strong id="scheduleText">未启用</strong>
       </article>
@@ -73,7 +62,6 @@
       <button id="startBtn" class="ef-btn go" type="button">开始</button>
       <button id="stopBtn" class="ef-btn" type="button" disabled>停止</button>
       <span id="startHint" class="hint err" role="status"></span>
-      <span class="toolbar-hint">关闭窗口隐藏到托盘 │ 配置自动保存</span>
     </section>
 
     <nav class="tabs" aria-label="页面切换">
@@ -115,11 +103,8 @@
           <button class="segment active" type="button" data-scope="current">本次运行</button>
           <button class="segment" type="button" data-scope="all">总计</button>
         </div>
-        <div class="segmented" id="statsGroupMode">
-          <button class="segment active" type="button" data-group="all">所有群</button>
-          <button class="segment" type="button" data-group="per_group">每群</button>
-        </div>
         <button id="refreshStatsBtn" class="ef-btn small" type="button">刷新</button>
+        <input id="statsFilter" type="text" placeholder="筛选群名">
         <span id="statsHint" class="hint"></span>
       </div>
       <section class="stats-deck">
@@ -128,27 +113,34 @@
           <strong id="statsCount">0</strong>
         </article>
         <article class="readout">
-          <span class="readout-label"><span class="en">AMOUNT</span>领取金额</span>
+          <span class="readout-label"><span class="en">EARNINGS</span>累计收益</span>
           <strong id="statsAmount">0.00 元</strong>
         </article>
         <article class="readout">
-          <span class="readout-label"><span class="en">ATTEMPTS</span>尝试次数</span>
-          <strong id="statsAttempts">0</strong>
+          <span class="readout-label"><span class="en">SCANS</span>扫描次数</span>
+          <strong id="statsScans">0</strong>
         </article>
         <article class="readout">
-          <span class="readout-label"><span class="en">RUN</span>运行</span>
-          <strong id="statsRun">-</strong>
+          <span class="readout-label"><span class="en">DURATION</span>累计时长</span>
+          <strong id="statsDuration">0 秒</strong>
         </article>
       </section>
-      <div id="statsTableWrap" class="table-wrap hidden">
-        <table class="ef-table stats-table">
+      <div id="statsTableWrap" class="table-wrap">
+        <table id="statsTableEl" class="ef-table stats-table">
+          <colgroup>
+            <col style="width: 32%">
+            <col style="width: 14%">
+            <col style="width: 18%">
+            <col style="width: 14%">
+            <col style="width: 22%">
+          </colgroup>
           <thead>
             <tr>
-              <th>群聊</th>
-              <th class="num">成功</th>
-              <th class="num">金额</th>
-              <th class="num">尝试</th>
-              <th class="num">最近</th>
+              <th class="sortable" data-sort="group_name" tabindex="0" aria-sort="none">群聊<span class="sort-mark"></span><span class="col-resizer" data-col="0"></span></th>
+              <th class="sortable num" data-sort="success_count" tabindex="0" aria-sort="none">成功<span class="sort-mark"></span><span class="col-resizer" data-col="1"></span></th>
+              <th class="sortable num" data-sort="amount" tabindex="0" aria-sort="none">收益<span class="sort-mark"></span><span class="col-resizer" data-col="2"></span></th>
+              <th class="sortable num" data-sort="attempt_count" tabindex="0" aria-sort="none">尝试<span class="sort-mark"></span><span class="col-resizer" data-col="3"></span></th>
+              <th class="sortable num" data-sort="last_at" tabindex="0" aria-sort="none">最近<span class="sort-mark"></span></th>
             </tr>
           </thead>
           <tbody id="statsTable"></tbody>
@@ -301,6 +293,20 @@
         </fieldset>
 
         <fieldset class="card">
+          <legend><span class="legend-en">LAYOUT</span>页面布局</legend>
+          <div class="form-grid">
+            <div class="form-row span2">
+              <span class="field-label">布局</span>
+              <div class="segmented" id="layoutChoice">
+                <button type="button" class="segment active" data-layout="standard">标准</button>
+                <button type="button" class="segment" data-layout="plus">PLUS_UI · 聚焦</button>
+              </div>
+              <small class="hint">切换布局需要重启应用。PLUS_UI 将“本次成功”放大为开始/停止卡，右侧 2×2 展示运行状态、定时、群窗口与最近扫描。</small>
+            </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
           <legend><span class="legend-en">LOGS &amp; LINKS</span>日志与入口</legend>
           <div class="form-grid">
             <div class="form-row span2">
@@ -320,6 +326,12 @@
                 <button id="openIssuesBtn" class="ef-btn small" type="button">联系我们</button>
               </div>
               <small class="hint">“联系我们”使用仓库的 Issues 页面；需要浏览器已登录 GitHub。</small>
+            </div>
+            <div class="form-row span2">
+              <div class="input-row">
+                <button id="quitAppBtn" class="ef-btn small" type="button">退出程序…</button>
+                <span class="hint">关闭窗口只会隐藏到托盘；退出程序会按你的确认设置执行。</span>
+              </div>
             </div>
           </div>
         </fieldset>

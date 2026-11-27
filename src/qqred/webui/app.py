@@ -177,7 +177,7 @@ class DesktopApp:
         hidden = self.autostart and pystray is not None
 
         self.window = webview.create_window(
-            "HongBao Hunter · 红包猎手",
+            f"HongBao Hunter · 红包猎手 v{__version__}",
             url=index.as_uri(),
             js_api=self.api,
             width=width,

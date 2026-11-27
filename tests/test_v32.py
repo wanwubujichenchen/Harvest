@@ -7,6 +7,7 @@ from pathlib import Path
 
 from pydantic import ValidationError
 
+from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.windows_tasks import build_task_xml
 from qqred.config import Config, ScheduleConfig, SessionConfig
 from qqred.domain.schedule import SchedulePlan, parse_range
@@ -296,6 +297,90 @@ class ScheduleApiTest(unittest.TestCase):
         content = files[0].read_text(encoding="utf-8")
         self.assertIn('"run_id": "scheduler"', content)
         self.assertIn("schedule_window_entered", content)
+
+
+class AttemptStatsV3Test(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.path = Path(self.tmp.name) / "attempts.sqlite3"
+        self.store = AttemptStore(self.path)
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.tmp.cleanup()
+
+    def test_scan_count_and_duration(self) -> None:
+        self.store.start_run(
+            "r1", "automatic", started_at=datetime(2026, 11, 27, 10, 0, 0)
+        )
+        self.store.increment_scan("r1", 3)
+        self.store.finish_run(
+            "r1", "completed", finished_at=datetime(2026, 11, 27, 10, 2, 0)
+        )
+        single = self.store.stats("r1")["summary"]
+        self.assertEqual(single["scan_count"], 3)
+        self.assertEqual(single["duration_seconds"], 120)
+
+        self.store.start_run(
+            "r2", "automatic", started_at=datetime(2026, 11, 27, 11, 0, 0)
+        )
+        self.store.increment_scan("r2", 2)
+        self.store.finish_run(
+            "r2", "completed", finished_at=datetime(2026, 11, 27, 11, 0, 30)
+        )
+        total = self.store.stats()["summary"]
+        self.assertEqual(total["scan_count"], 5)
+        self.assertEqual(total["duration_seconds"], 150)
+
+    def test_scan_column_migrates_from_v2(self) -> None:
+        self.store.close()
+        import sqlite3
+
+        connection = sqlite3.connect(self.path)
+        connection.execute("DROP TABLE runs")
+        connection.execute(
+            "CREATE TABLE runs (run_id TEXT PRIMARY KEY, started_at TEXT NOT NULL,"
+            " finished_at TEXT, mode TEXT NOT NULL, status TEXT)"
+        )
+        connection.execute("PRAGMA user_version = 2")
+        connection.commit()
+        connection.close()
+
+        store = AttemptStore(self.path)
+        columns = {
+            row["name"]
+            for row in store.connection.execute("PRAGMA table_info(runs)")
+        }
+        self.assertIn("scan_count", columns)
+        store.close()
+        self.store = AttemptStore(self.path)
+
+
+class StatsApiV3Test(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        config = Config(session=SessionConfig(window_mode="independent_windows"))
+        self.api = DesktopApi(config, self.root / "config.yaml")
+        self.store = AttemptStore(self.root / "data" / "attempts.sqlite3")
+        self.store.start_run(
+            "run-a", "automatic", started_at=datetime(2026, 11, 27, 9, 0, 0)
+        )
+        self.store.increment_scan("run-a", 4)
+        self.store.finish_run(
+            "run-a", "completed", finished_at=datetime(2026, 11, 27, 9, 1, 0)
+        )
+
+    def tearDown(self) -> None:
+        self.store.close()
+        self.api._shutdown()
+        self.tmp.cleanup()
+
+    def test_stats_exposes_scan_count_and_duration(self) -> None:
+        data = self.api.stats("all")
+        self.assertTrue(data["ok"])
+        self.assertEqual(data["summary"]["scan_count"], 4)
+        self.assertEqual(data["summary"]["duration_seconds"], 60)
 
 
 if __name__ == "__main__":

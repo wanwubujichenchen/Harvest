@@ -16,7 +16,8 @@
     detectingGroups: false,
     groupsSignature: "",
     statsScope: "current",
-    statsGroupMode: "all",
+    statsFilter: "",
+    statsSort: { key: "amount", dir: "desc" },
     statsData: null,
     statsLoading: false,
     lastStatsAt: 0,
@@ -36,6 +37,16 @@
     groupPopoverSig: "",
     tooltipTimer: null,
     tooltipTarget: null,
+    layoutChoice: "standard",
+    plusRunning: false,
+    plusHover: false,
+    plusAnimating: false,
+    plusAnimTimer: null,
+    plusAnimToken: 0,
+    plusRendered: "",
+    plusParticles: [],
+    plusRaf: null,
+    plusCanvasReady: false,
   };
 
   let toastTimer = null;
@@ -78,7 +89,7 @@
     state.baseConfig = boot.config;
     state.lineSeq = boot.line_seq || 0;
     state.eventSeq = boot.event_seq || 0;
-    $("versionText").textContent = `v${boot.version}`;
+    applyLayout((boot.config.ui && boot.config.ui.layout) || "standard");
     fillForm(boot.config);
     updateState(boot.state);
     refreshPathsStatus();
@@ -130,6 +141,8 @@
       $("startupLaunchQq").checked = Boolean(startup.launch_qq);
       $("logDir").value = (config.logging && config.logging.dir) || "";
       $("repoUrl").value = (ui.repo_url) || "";
+      state.layoutChoice = ui.layout === "plus" ? "plus" : "standard";
+      updateLayoutChoice();
     } finally {
       state.fillingForm = false;
     }
@@ -198,7 +211,28 @@
     config.ui.repo_url =
       $("repoUrl").value.trim() ||
       "https://github.com/wanwubujichenchen/HongBao-Hunter";
+    config.ui.layout = state.layoutChoice;
     return config;
+  }
+
+  function applyLayout(layout) {
+    const plus = layout === "plus";
+    document.documentElement.classList.toggle("layout-plus", plus);
+    state.layoutChoice = plus ? "plus" : "standard";
+    try {
+      localStorage.setItem("hb-layout", state.layoutChoice);
+    } catch (error) {
+      /* WebView 禁用 localStorage 时忽略 */
+    }
+    updateLayoutChoice();
+  }
+
+  function updateLayoutChoice() {
+    const choice = $("layoutChoice");
+    if (!choice) return;
+    choice.querySelectorAll(".segment").forEach((item) => {
+      item.classList.toggle("active", item.dataset.layout === state.layoutChoice);
+    });
   }
 
   function scheduleConfigSave() {
@@ -436,6 +470,220 @@
     }
   }
 
+  function renderPlusAction(snapshot) {
+    state.lastSnapshot = snapshot;
+    const running = Boolean(snapshot.running);
+    const wasRunning = state.plusRunning;
+    state.plusRunning = running;
+    const button = $("plusActionBtn");
+    if (!button) return;
+    $("plusActionKicker").textContent = running
+      ? "RUNNING / LIVE"
+      : "READY / ARMED";
+    $("plusActionSub").textContent = running ? "点击停止" : "点击启动";
+    button.setAttribute("aria-label", running ? "停止运行" : "开始运行");
+    button.classList.toggle("is-running", running);
+
+    if (state.plusAnimating) return;
+    const text = running
+      ? state.plusHover
+        ? "停止"
+        : `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`
+      : "开始";
+    if (text !== state.plusRendered) {
+      state.plusRendered = text;
+      animatePlusText(text, running !== wasRunning);
+    }
+  }
+
+  function animatePlusText(text, glitch = true) {
+    const element = $("plusActionText");
+    if (!element) return;
+    const token = state.plusAnimToken + 1;
+    state.plusAnimToken = token;
+    state.plusRendered = text;
+    const reduced = window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    if (reduced || !glitch) {
+      element.textContent = text;
+      element.dataset.text = text;
+      element.classList.remove("glitching");
+      state.plusAnimating = false;
+      return;
+    }
+    state.plusAnimating = true;
+    window.clearTimeout(state.plusAnimTimer);
+    const glyphs = "01#/¥×+=-[]<>";
+    const duration = 320;
+    const started = performance.now();
+    element.classList.add("glitching");
+    const frame = (now) => {
+      if (token !== state.plusAnimToken) return;
+      const progress = Math.min(1, (now - started) / duration);
+      let rendered = "";
+      for (let index = 0; index < text.length; index += 1) {
+        rendered +=
+          Math.random() < progress
+            ? text[index]
+            : glyphs[Math.floor(Math.random() * glyphs.length)];
+      }
+      element.textContent = rendered;
+      element.dataset.text = rendered;
+      if (progress < 1) {
+        requestAnimationFrame(frame);
+      } else {
+        element.textContent = text;
+        element.dataset.text = text;
+        element.classList.remove("glitching");
+        state.plusAnimating = false;
+      }
+    };
+    requestAnimationFrame(frame);
+  }
+
+  function setupPlusCanvas() {
+    const canvas = $("plusParticles");
+    if (!canvas || state.plusCanvasReady) return;
+    state.plusCanvasReady = true;
+    const resize = () => {
+      const rect = canvas.parentElement.getBoundingClientRect();
+      const ratio = Math.min(window.devicePixelRatio || 1, 2);
+      canvas.width = Math.max(1, Math.floor(rect.width * ratio));
+      canvas.height = Math.max(1, Math.floor(rect.height * ratio));
+      canvas.style.width = `${rect.width}px`;
+      canvas.style.height = `${rect.height}px`;
+    };
+    resize();
+    if (window.ResizeObserver) {
+      new ResizeObserver(resize).observe(canvas.parentElement);
+    } else {
+      window.addEventListener("resize", resize);
+    }
+  }
+
+  function runPlusBurst(count, clientX, clientY) {
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    const canvas = $("plusParticles");
+    if (!canvas) return;
+    setupPlusCanvas();
+    const rect = canvas.getBoundingClientRect();
+    const ratio = rect.width ? canvas.width / rect.width : 1;
+    const originX =
+      clientX == null ? canvas.width / 2 : (clientX - rect.left) * ratio;
+    const originY =
+      clientY == null ? canvas.height / 2 : (clientY - rect.top) * ratio;
+    const colors = [
+      "rgba(255, 179, 31, ",
+      "rgba(22, 22, 22, ",
+      "rgba(138, 106, 42, ",
+      "rgba(243, 231, 207, ",
+    ];
+    for (let index = 0; index < count; index += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = (0.8 + Math.random() * 3.2) * ratio;
+      state.plusParticles.push({
+        x: originX,
+        y: originY,
+        vx: Math.cos(angle) * speed,
+        vy: Math.sin(angle) * speed - 1.2 * ratio,
+        gravity: 0.06 * ratio,
+        life: 1,
+        decay: 0.012 + Math.random() * 0.018,
+        size: (1.5 + Math.random() * 2.6) * ratio,
+        rotation: Math.random() * Math.PI,
+        spin: (Math.random() - 0.5) * 0.2,
+        color: colors[Math.floor(Math.random() * colors.length)],
+      });
+    }
+    if (!state.plusRaf) {
+      state.plusRaf = requestAnimationFrame(drawPlusParticles);
+    }
+  }
+
+  function drawPlusParticles(now) {
+    const canvas = $("plusParticles");
+    if (!canvas) {
+      state.plusRaf = null;
+      return;
+    }
+    const context = canvas.getContext("2d");
+    context.clearRect(0, 0, canvas.width, canvas.height);
+    const alive = [];
+    for (const particle of state.plusParticles) {
+      particle.x += particle.vx;
+      particle.y += particle.vy;
+      particle.vy += particle.gravity;
+      particle.vx *= 0.985;
+      particle.rotation += particle.spin;
+      particle.life -= particle.decay;
+      if (particle.life <= 0) continue;
+      alive.push(particle);
+      context.save();
+      context.translate(particle.x, particle.y);
+      context.rotate(particle.rotation);
+      context.fillStyle = `${particle.color}${particle.life.toFixed(3)})`;
+      context.fillRect(
+        -particle.size / 2,
+        -particle.size / 2,
+        particle.size,
+        particle.size,
+      );
+      context.restore();
+    }
+    state.plusParticles = alive;
+    if (alive.length) {
+      state.plusRaf = requestAnimationFrame(drawPlusParticles);
+    } else {
+      state.plusRaf = null;
+      context.clearRect(0, 0, canvas.width, canvas.height);
+    }
+  }
+
+  function bindPlusAction() {
+    const button = $("plusActionBtn");
+    if (!button) return;
+    setupPlusCanvas();
+    button.addEventListener("pointerenter", (event) => {
+      state.plusHover = true;
+      button.classList.add("is-hover");
+      if (state.plusRunning) {
+        animatePlusText("停止", true);
+        runPlusBurst(10, event.clientX, event.clientY);
+      } else {
+        animatePlusText("开始", true);
+        runPlusBurst(7, event.clientX, event.clientY);
+      }
+    });
+    button.addEventListener("pointerleave", () => {
+      state.plusHover = false;
+      button.classList.remove("is-hover");
+      if (state.plusRunning && state.lastSnapshot) {
+        animatePlusText(
+          `${state.lastSnapshot.success_count || 0} 次 / ${state.lastSnapshot.amount || "0.00"} 元`,
+          true,
+        );
+      }
+    });
+    button.addEventListener("click", async (event) => {
+      if (state.plusAnimating) return;
+      state.plusHover = false;
+      button.classList.remove("is-hover");
+      runPlusBurst(state.plusRunning ? 54 : 72, event.clientX, event.clientY);
+      if (state.plusRunning) {
+        animatePlusText("停止中", true);
+        try {
+          await api().stop_run();
+        } catch (error) {
+          toast(`停止失败：${error}`, true);
+          state.plusRendered = "";
+        }
+      } else {
+        animatePlusText("启动中", true);
+        await attemptStart(collectConfig(), 0);
+      }
+    });
+  }
   async function refreshStats() {
     if (state.statsLoading) return;
     state.statsLoading = true;
@@ -451,13 +699,7 @@
       }
       state.statsData = data;
       renderStats();
-      if (data.scope === "current") {
-        $("statsHint").textContent = data.run
-          ? `运行 ${data.run.run_id} · ${modeName(data.run.mode)} · ${formatTime(data.run.started_at)}`
-          : "暂无运行记录";
-      } else {
-        $("statsHint").textContent = `全部运行汇总（显示最近 ${(data.runs || []).length} 次）`;
-      }
+      $("statsHint").textContent = `已更新至 ${new Date().toLocaleTimeString()}`;
     } catch (error) {
       $("statsHint").textContent = `读取统计失败：${error}`;
     } finally {
@@ -472,49 +714,188 @@
     const summary = data.summary || {};
     $("statsCount").textContent = summary.success_count ?? 0;
     $("statsAmount").textContent = `${summary.amount ?? "0.00"} 元`;
-    $("statsAttempts").textContent = summary.attempt_count ?? 0;
-    $("statsRun").textContent =
-      data.scope === "current"
-        ? data.run
-          ? `${modeName(data.run.mode)} · ${formatTime(data.run.started_at)}`
-          : "暂无运行"
-        : "全部运行";
+    $("statsScans").textContent = summary.scan_count ?? 0;
+    $("statsDuration").textContent = formatDuration(summary.duration_seconds);
 
-    const perGroup = state.statsGroupMode === "per_group";
-    $("statsTableWrap").classList.toggle("hidden", !perGroup);
-    if (perGroup) {
-      const tbody = $("statsTable");
-      tbody.innerHTML = "";
-      const groups = data.groups || [];
-      if (!groups.length) {
-        const row = document.createElement("tr");
-        const cell = document.createElement("td");
-        cell.colSpan = 5;
-        cell.className = "hint";
-        cell.textContent = "暂无群统计";
-        row.appendChild(cell);
-        tbody.appendChild(row);
-      } else {
-        for (const group of groups) {
-          const row = document.createElement("tr");
-          const name = document.createElement("td");
-          name.textContent = group.group_name || "未知群";
-          const count = document.createElement("td");
-          count.textContent = group.success_count ?? 0;
-          const amount = document.createElement("td");
-          amount.className = "amount";
-          amount.textContent = `${group.amount ?? "0.00"} 元`;
-          const attempts = document.createElement("td");
-          attempts.textContent = group.attempt_count ?? 0;
-          const last = document.createElement("td");
-          last.textContent = formatTime(group.last_at);
-          row.append(name, count, amount, attempts, last);
-          tbody.appendChild(row);
-        }
+    const groups = data.groups || [];
+    $("statsEmpty").classList.toggle("hidden", groups.length > 0);
+    $("statsTableWrap").classList.toggle("hidden", groups.length === 0);
+    renderStatsTable(groups);
+  }
+
+  function renderStatsTable(groups) {
+    const tbody = $("statsTable");
+    if (!tbody) return;
+    const filter = state.statsFilter.trim().toLowerCase();
+    const rows = groups.filter((group) =>
+      (group.group_name || "未知群").toLowerCase().includes(filter),
+    );
+    const sort = state.statsSort;
+    const direction = sort.dir === "asc" ? 1 : -1;
+    rows.sort((left, right) => {
+      if (sort.key === "group_name") {
+        return (
+          (left.group_name || "").localeCompare(right.group_name || "", "zh-CN")
+          * direction
+        );
       }
+      if (sort.key === "last_at") {
+        return String(left.last_at || "").localeCompare(String(right.last_at || ""))
+          * direction;
+      }
+      const leftValue =
+        sort.key === "amount"
+          ? Number(left.amount || 0)
+          : Number(left[sort.key] || 0);
+      const rightValue =
+        sort.key === "amount"
+          ? Number(right.amount || 0)
+          : Number(right[sort.key] || 0);
+      return (leftValue - rightValue) * direction;
+    });
+
+    document.querySelectorAll("#statsTableEl th[data-sort]").forEach((header) => {
+      const active = header.dataset.sort === sort.key;
+      header.setAttribute(
+        "aria-sort",
+        active ? (sort.dir === "asc" ? "ascending" : "descending") : "none",
+      );
+    });
+
+    tbody.innerHTML = "";
+    if (!rows.length) {
+      const row = document.createElement("tr");
+      const cell = document.createElement("td");
+      cell.colSpan = 5;
+      cell.className = "hint";
+      cell.textContent = filter ? "没有匹配的群" : "暂无群统计";
+      row.appendChild(cell);
+      tbody.appendChild(row);
+      return;
     }
-    const hasAttempts = Number(summary.attempt_count || 0) > 0;
-    $("statsEmpty").classList.toggle("hidden", hasAttempts);
+    for (const group of rows) {
+      const row = document.createElement("tr");
+      const name = document.createElement("td");
+      name.textContent = group.group_name || "未知群";
+      const count = document.createElement("td");
+      count.className = "num";
+      count.textContent = group.success_count ?? 0;
+      const amount = document.createElement("td");
+      amount.className = "num amount";
+      amount.textContent = `${group.amount ?? "0.00"} 元`;
+      const attempts = document.createElement("td");
+      attempts.className = "num";
+      attempts.textContent = group.attempt_count ?? 0;
+      const last = document.createElement("td");
+      last.className = "num";
+      last.textContent = formatTableTime(group.last_at);
+      last.title = formatTime(group.last_at);
+      row.append(name, count, amount, attempts, last);
+      tbody.appendChild(row);
+    }
+  }
+
+  function formatTableTime(value) {
+    if (!value) return "-";
+    const text = String(value).replace("T", " ");
+    return text.length >= 16 ? text.slice(5, 16) : text;
+  }
+
+  function formatDuration(seconds) {
+    const total = Math.max(0, Math.round(Number(seconds) || 0));
+    if (total >= 3600) {
+      const hours = Math.floor(total / 3600);
+      const minutes = Math.floor((total % 3600) / 60);
+      return `${hours} 小时 ${String(minutes).padStart(2, "0")} 分`;
+    }
+    if (total >= 60) {
+      const minutes = Math.floor(total / 60);
+      const rest = total % 60;
+      return `${minutes} 分 ${String(rest).padStart(2, "0")} 秒`;
+    }
+    return `${total} 秒`;
+  }
+
+  const STATS_DEFAULT_COLS = ["32%", "14%", "18%", "14%", "22%"];
+
+  function bindStatsTable() {
+    const table = $("statsTableEl");
+    if (!table) return;
+    table.addEventListener("click", (event) => {
+      const header = event.target.closest("th[data-sort]");
+      if (!header || event.target.closest(".col-resizer")) return;
+      setStatsSort(header.dataset.sort);
+    });
+    table.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter" && event.key !== " ") return;
+      const header = event.target.closest("th[data-sort]");
+      if (!header) return;
+      event.preventDefault();
+      setStatsSort(header.dataset.sort);
+    });
+    table.querySelectorAll(".col-resizer").forEach(bindStatsColumnResize);
+    window.addEventListener("resize", resetStatsColumns);
+  }
+
+  function setStatsSort(key) {
+    if (!key) return;
+    const current = state.statsSort;
+    const direction =
+      current.key === key
+        ? current.dir === "asc"
+          ? "desc"
+          : "asc"
+        : key === "group_name"
+          ? "asc"
+          : "desc";
+    state.statsSort = { key, dir: direction };
+    renderStats();
+  }
+
+  function resetStatsColumns() {
+    const table = $("statsTableEl");
+    if (!table) return;
+    table.querySelectorAll("colgroup col").forEach((column, index) => {
+      column.style.width = STATS_DEFAULT_COLS[index] || "auto";
+    });
+  }
+
+  function bindStatsColumnResize(handle) {
+    handle.addEventListener("pointerdown", (event) => {
+      const table = $("statsTableEl");
+      if (!table) return;
+      const index = Number(handle.dataset.col);
+      const columns = table.querySelectorAll("colgroup col");
+      const headers = table.querySelectorAll("thead th");
+      if (!columns[index] || !columns[index + 1] || !headers[index + 1]) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const startX = event.clientX;
+      const startWidth = headers[index].getBoundingClientRect().width;
+      const nextWidth = headers[index + 1].getBoundingClientRect().width;
+      const totalWidth = startWidth + nextWidth;
+      const minimum = 64;
+      const move = (moveEvent) => {
+        const delta = moveEvent.clientX - startX;
+        const currentNext = Math.min(
+          totalWidth - minimum,
+          Math.max(minimum, nextWidth - delta),
+        );
+        const current = totalWidth - currentNext;
+        columns[index].style.width = `${current}px`;
+        columns[index + 1].style.width = `${currentNext}px`;
+      };
+      const stop = () => {
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", stop);
+        document.body.classList.remove("col-resizing");
+      };
+      document.body.classList.add("col-resizing");
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", stop);
+    });
   }
 
   function formatTime(value) {
@@ -527,8 +908,6 @@
     const running = Boolean(snapshot.running);
     const hasError = Boolean(snapshot.last_error);
 
-    $("statusPill").textContent = running ? "运行中" : hasError ? "异常" : "未运行";
-    $("statusPill").className = `pill ${running ? "running" : hasError ? "error" : ""}`;
     $("stateText").textContent = running ? "运行中" : hasError ? "已停止" : "未运行";
     $("errorText").textContent = snapshot.last_error || "";
     $("scanText").textContent = snapshot.scan || "-";
@@ -537,7 +916,7 @@
     renderScheduleCard(snapshot.schedule);
     renderGroupSummary(snapshot.groups, snapshot.window_status);
     renderGroups(snapshot.groups, snapshot.window_status);
-    updateStateRail(snapshot);
+    renderPlusAction(snapshot);
 
     $("startBtn").disabled = running;
     $("startBtn").textContent = running ? "运行中" : "开始";
@@ -724,24 +1103,6 @@
       state.groupPopoverSig = "";
       renderGroupPopover();
     }
-  }
-
-  function updateStateRail(snapshot) {
-    const root = document.documentElement;
-    let weights = [44, 34, 22];
-    if (snapshot.last_error) {
-      weights = [58, 20, 22];
-    } else if (snapshot.running) {
-      weights = [22, 56, 22];
-    } else if (
-      snapshot.schedule &&
-      ["waiting", "retry", "blocked"].includes(snapshot.schedule.state)
-    ) {
-      weights = [34, 22, 44];
-    }
-    root.style.setProperty("--rail-1", String(weights[0]));
-    root.style.setProperty("--rail-2", String(weights[1]));
-    root.style.setProperty("--rail-3", String(weights[2]));
   }
 
   function startPolling() {
@@ -1136,17 +1497,27 @@
       });
     });
 
-    $("statsGroupMode").querySelectorAll(".segment").forEach((button) => {
-      button.addEventListener("click", () => {
-        state.statsGroupMode = button.dataset.group || "all";
-        $("statsGroupMode")
-          .querySelectorAll(".segment")
-          .forEach((item) => item.classList.toggle("active", item === button));
-        renderStats();
-      });
+    $("refreshStatsBtn").addEventListener("click", refreshStats);
+    $("statsFilter").addEventListener("input", () => {
+      state.statsFilter = $("statsFilter").value;
+      renderStats();
     });
+    bindStatsTable();
+    bindPlusAction();
 
-    $("refreshStatsBtn").addEventListener("click", () => refreshStats());
+    $("layoutChoice").addEventListener("click", (event) => {
+      const button = event.target.closest(".segment");
+      if (!button) return;
+      state.layoutChoice = button.dataset.layout === "plus" ? "plus" : "standard";
+      updateLayoutChoice();
+      try {
+        localStorage.setItem("hb-layout", state.layoutChoice);
+      } catch (error) {
+        /* 忽略 */
+      }
+      scheduleConfigSave();
+      toast("布局已保存，重启应用后生效。");
+    });
 
     $("groupSummaryBtn").addEventListener("click", () => {
       if (state.groupsCache.length > 1) {
@@ -1199,12 +1570,12 @@
     $("approveBtn").addEventListener("click", () => resolveApproval(true));
     $("rejectBtn").addEventListener("click", () => resolveApproval(false));
 
-    $("quitBtn").addEventListener("click", requestExit);
     $("exitCancelBtn").addEventListener("click", () => {
       $("exitModal").classList.add("hidden");
     });
     $("exitTrayBtn").addEventListener("click", () => finishExit("tray"));
     $("exitQuitBtn").addEventListener("click", () => finishExit("quit"));
+    $("quitAppBtn").addEventListener("click", requestExit);
   }
 
   async function refreshEnvironment() {
@@ -1676,6 +2047,8 @@
             other_count: 2,
             amount: "0.03",
             last_at: "2026-11-26T20:45:00",
+            scan_count: 24,
+            duration_seconds: 3752,
           },
           groups,
           runs: [
@@ -1787,6 +2160,7 @@
         exit_close_qq: false,
         clear_log_on_run: false,
         repo_url: "https://github.com/wanwubujichenchen/HongBao-Hunter",
+        layout: "standard",
       },
       logging: {
         dir: "",

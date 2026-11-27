@@ -119,6 +119,8 @@ class ObserveRunner:
         self._last_no_window_log = 0.0
         self._last_bottom_log_by_hwnd: dict[int, float] = {}
         self._last_summary_by_hwnd: dict[int, float] = {}
+        self._pending_scans = 0
+        self._last_scan_flush = time.monotonic()
         self._last_qq_check = 0.0
         self._qq_state: tuple[bool, bool] | None = None
         self._qq_pids: set[int] = set()
@@ -576,6 +578,23 @@ class ObserveRunner:
                 self._after_grab(window, was_minimized)
         return None
 
+    def _count_scan(self) -> None:
+        self._pending_scans += 1
+        now = time.monotonic()
+        if self._pending_scans >= 10 or now - self._last_scan_flush >= 5.0:
+            self._flush_scans()
+
+    def _flush_scans(self) -> None:
+        count = self._pending_scans
+        if count <= 0:
+            return
+        try:
+            self.grab_runner.store.increment_scan(self.run_id, count)
+        except Exception:
+            pass
+        self._pending_scans = 0
+        self._last_scan_flush = time.monotonic()
+
     def _log_scan_summary(
         self,
         window: WindowInfo,
@@ -694,6 +713,7 @@ class ObserveRunner:
                         self._health_checked.discard(window.hwnd)
                         self._log_window_error(window, exc)
                         continue
+                    self._count_scan()
                     self._window_errors.pop(window.hwnd, None)
 
                     if (
@@ -729,6 +749,7 @@ class ObserveRunner:
             self._report("\n已停止。")
             return 0
         finally:
+            self._flush_scans()
             self._restore_foreground(require_user_active=False)
             self.logger.log(
                 "run_finished",
@@ -959,6 +980,7 @@ class ObserveRunner:
                         self._capture_foreground()
                     self.window = self.perception.ensure_focus(self.window)
                     result = self.perception.scan(self.window)
+                    self._count_scan()
                     error_count = 0
                     deferred_count = 0
                     self._restore_foreground(require_user_active=True)
@@ -1025,6 +1047,7 @@ class ObserveRunner:
             self._report("\n已停止。")
             return 0
         finally:
+            self._flush_scans()
             self._restore_foreground(require_user_active=False)
             self.logger.log(
                 "run_finished",

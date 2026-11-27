@@ -220,6 +220,7 @@ class UiConfig(BaseModel):
     exit_close_qq: bool = False
     clear_log_on_run: bool = False
     repo_url: str = "https://github.com/wanwubujichenchen/HongBao-Hunter"
+    layout: Literal["standard", "plus"] = "standard"
 
     @field_validator("repo_url")
     @classmethod

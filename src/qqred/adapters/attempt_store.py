@@ -35,6 +35,21 @@ def _amount(value: str | None) -> Decimal:
         return Decimal("0")
 
 
+def _run_duration_seconds(run) -> int:
+    """运行时长；未结束的运行按当前时间计算。"""
+    try:
+        started = datetime.fromisoformat(run["started_at"])
+        finished_value = run["finished_at"]
+        finished = (
+            datetime.fromisoformat(finished_value)
+            if finished_value
+            else datetime.now()
+        )
+        return max(0, int((finished - started).total_seconds()))
+    except (KeyError, TypeError, ValueError):
+        return 0
+
+
 class AttemptStore:
     """schema v2：runs 记录每次运行，attempts 增加运行/群聊/账号/时间字段。
 
@@ -42,7 +57,7 @@ class AttemptStore:
     ``attempts_legacy_v1``，不参与新的按群统计；原始文件建议由用户另行备份。
     """
 
-    SCHEMA_VERSION = 2
+    SCHEMA_VERSION = 3
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -85,7 +100,8 @@ class AttemptStore:
                 started_at TEXT NOT NULL,
                 finished_at TEXT,
                 mode TEXT NOT NULL,
-                status TEXT
+                status TEXT,
+                scan_count INTEGER NOT NULL DEFAULT 0
             );
 
             CREATE TABLE IF NOT EXISTS attempts (
@@ -110,6 +126,14 @@ class AttemptStore:
                 ON attempts(occurred_at);
             """
         )
+        run_columns = {
+            row["name"]
+            for row in self.connection.execute("PRAGMA table_info(runs)")
+        }
+        if "scan_count" not in run_columns:
+            self.connection.execute(
+                "ALTER TABLE runs ADD COLUMN scan_count INTEGER NOT NULL DEFAULT 0"
+            )
         self.connection.execute(f"PRAGMA user_version = {self.SCHEMA_VERSION}")
         self.connection.commit()
 
@@ -143,6 +167,17 @@ class AttemptStore:
         self.connection.execute(
             "UPDATE runs SET status = ?, finished_at = ? WHERE run_id = ?",
             (status, finished, run_id),
+        )
+        self.connection.commit()
+
+    def increment_scan(self, run_id: str, count: int = 1) -> None:
+        self.connection.execute(
+            """
+            UPDATE runs
+            SET scan_count = COALESCE(scan_count, 0) + ?
+            WHERE run_id = ?
+            """,
+            (max(0, int(count)), run_id),
         )
         self.connection.commit()
 
@@ -307,6 +342,8 @@ class AttemptStore:
             "other_count": 0,
             "amount": "0.00",
             "last_at": None,
+            "scan_count": 0,
+            "duration_seconds": 0,
         }
         total_amount = Decimal("0")
         groups: dict[str, dict] = {}
@@ -348,6 +385,21 @@ class AttemptStore:
                 summary["other_count"] += 1
 
         summary["amount"] = f"{total_amount:.2f}"
+        if run_id:
+            run = self.get_run(run_id)
+            if run:
+                summary["scan_count"] = int(run["scan_count"] or 0)
+                summary["duration_seconds"] = _run_duration_seconds(run)
+        else:
+            runs = self.connection.execute(
+                "SELECT started_at, finished_at, scan_count FROM runs"
+            ).fetchall()
+            summary["scan_count"] = sum(
+                int(row["scan_count"] or 0) for row in runs
+            )
+            summary["duration_seconds"] = sum(
+                _run_duration_seconds(row) for row in runs
+            )
         group_list = []
         for group in groups.values():
             group["amount"] = f"{group['amount']:.2f}"
