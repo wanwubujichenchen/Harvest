@@ -87,6 +87,7 @@ class DesktopApi:
             "mode": config.app.mode,
             "target": self._target(config),
             "scan": "",
+            "scan_group": "",
             "success_count": 0,
             "amount": "0.00",
             "last_error": None,
@@ -567,6 +568,7 @@ class DesktopApi:
                 mode=config.app.mode,
                 target=self._target(config),
                 scan="",
+                scan_group="",
                 success_count=0,
                 amount="0.00",
                 last_error=None,
@@ -801,6 +803,7 @@ class DesktopApi:
                     "error": None,
                 }
             prefix = f"{group_name} · " if group_name else ""
+            self._state["scan_group"] = group_name or ""
             self._state["scan"] = (
                 f"{prefix}{record.get('rows')} 行 / 可见 "
                 f"{record.get('visible_rows')} / 候选 {record.get('candidates')} / "
@@ -808,6 +811,8 @@ class DesktopApi:
             )
         elif event == "scan_failed":
             hwnd = record.get("hwnd")
+            if record.get("group_name"):
+                self._state["scan_group"] = record.get("group_name")
             if hwnd:
                 status = self._state.setdefault("window_status", {}).setdefault(
                     hwnd, {}

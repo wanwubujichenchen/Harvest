@@ -43,10 +43,12 @@
         <strong id="scanText" class="readout-value" data-full-name="">-</strong>
       </article>
       <article class="readout readout-amount">
-        <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
+        <div class="readout-head">
+          <span class="readout-label"><span class="en">RESULT</span>本次成功</span>
+          <span id="plusActionKicker" class="plus-action-kicker">READY / ARMED</span>
+        </div>
         <strong id="statsText">0 次 / 0.00 元</strong>
         <button id="plusActionBtn" class="plus-action" type="button" aria-label="开始运行">
-          <span id="plusActionKicker" class="plus-action-kicker">READY / ARMED</span>
           <span id="plusActionText" class="plus-action-text">开始</span>
           <span id="plusActionSub" class="plus-action-sub">点击启动</span>
           <canvas id="plusParticles" class="plus-particles" aria-hidden="true"></canvas>
@@ -95,6 +97,7 @@
         <span id="logHint" class="toolbar-hint"></span>
       </div>
       <div id="log" class="log" role="log" aria-live="polite"></div>
+      <canvas id="logSignal" class="log-signal" width="112" height="8" aria-hidden="true"></canvas>
     </section>
 
     <section id="panel-stats" class="panel">
@@ -146,7 +149,6 @@
           <tbody id="statsTable"></tbody>
         </table>
       </div>
-      <p id="statsEmpty" class="hint">暂无统计数据。运行一次并领取红包后，这里会出现本次的群明细。</p>
     </section>
 
     <section id="panel-config" class="panel">

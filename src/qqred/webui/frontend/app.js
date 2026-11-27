@@ -360,6 +360,37 @@
     return `${text.slice(5, 10)} ${text.slice(11, 16)}`.trim() || "-";
   }
 
+  function localDateKey(date) {
+    const pad = (value) => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+
+  function formatScheduleWindow(window) {
+    if (!window || !window.start) return "";
+    const start = String(window.start);
+    const end = String(window.end || "");
+    const startDate = start.slice(0, 10);
+    const endDate = end.slice(0, 10);
+    const startTime = start.slice(11, 16);
+    const endTime = end.slice(11, 16);
+    const now = new Date();
+    const today = localDateKey(now);
+    const tomorrow = localDateKey(
+      new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1),
+    );
+    let prefix = "";
+    if (startDate === tomorrow) {
+      prefix = "明天 ";
+    } else if (startDate !== today) {
+      prefix = `${startDate.slice(5)} `;
+    }
+    // 只把同一天内的区间展开成完整起止时间，跨天区间只给出起点。
+    if (startDate === endDate && endTime) {
+      return `${prefix}${startTime}-${endTime}`;
+    }
+    return `${prefix}${startTime} 起`;
+  }
+
   function renderScheduleCard(schedule) {
     if (!$("scheduleText")) return;
     const stateName = (schedule && schedule.state) || "disabled";
@@ -367,13 +398,13 @@
     const next = schedule && schedule.next;
     let text = "未启用";
     if (stateName === "waiting") {
-      text = next ? `等待 ${shortTime(next.start)}` : "无后续区间";
+      text = next ? `等待 ${formatScheduleWindow(next)}` : "无后续区间";
     } else if (stateName === "running") {
-      text = `运行中 ${window ? window.range : ""}`.trim();
+      text = `运行中 ${formatScheduleWindow(window)}`.trim();
     } else if (stateName === "manual") {
-      text = "手动运行中";
+      text = `手动运行 ${formatScheduleWindow(window)}`.trim();
     } else if (stateName === "finished") {
-      text = "本时段已结束";
+      text = next ? `已结束 · 下次 ${formatScheduleWindow(next)}` : "本时段已结束";
     } else if (stateName === "retry") {
       text = "等待重试";
     } else if (stateName === "blocked") {
@@ -718,7 +749,6 @@
     $("statsDuration").textContent = formatDuration(summary.duration_seconds);
 
     const groups = data.groups || [];
-    $("statsEmpty").classList.toggle("hidden", groups.length > 0);
     $("statsTableWrap").classList.toggle("hidden", groups.length === 0);
     renderStatsTable(groups);
   }
@@ -910,8 +940,8 @@
 
     $("stateText").textContent = running ? "运行中" : hasError ? "已停止" : "未运行";
     $("errorText").textContent = snapshot.last_error || "";
-    $("scanText").textContent = snapshot.scan || "-";
-    $("scanText").dataset.fullName = snapshot.scan || "";
+    $("scanText").textContent = snapshot.scan_group || "-";
+    $("scanText").dataset.fullName = snapshot.scan_group || "";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
     renderScheduleCard(snapshot.schedule);
     renderGroupSummary(snapshot.groups, snapshot.window_status);
@@ -1310,6 +1340,59 @@
     log.scrollTop = log.scrollHeight;
   }
 
+  function setupLogSignal() {
+    const canvas = $("logSignal");
+    if (!canvas || !canvas.getContext) return;
+    if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      return;
+    }
+    const context = canvas.getContext("2d");
+    const width = canvas.width;
+    const height = canvas.height;
+    const middle = (height - 1) / 2;
+    let raf = null;
+
+    const draw = (progress) => {
+      context.clearRect(0, 0, width, height);
+      const sweep = Math.min(width - 1, Math.floor(progress * width));
+      for (let x = 0; x < width; x += 2) {
+        const taper = Math.sin((x / (width - 1)) * Math.PI);
+        const wave = Math.sin(x * 0.33 - progress * Math.PI * 4);
+        const y = Math.round(middle + wave * (middle - 1) * taper);
+        context.fillStyle =
+          x <= sweep ? "rgba(255, 250, 0, 0.92)" : "rgba(255, 250, 0, 0.24)";
+        context.fillRect(x, y, 1, 1);
+      }
+      context.fillStyle = "rgba(255, 250, 0, 0.45)";
+      context.fillRect(sweep, 0, 1, height);
+    };
+
+    const pulse = () => {
+      const panel = $("panel-log");
+      if (document.hidden || !panel || !panel.classList.contains("active")) return;
+      const started = performance.now();
+      const duration = 1100;
+      canvas.classList.add("active");
+      const frame = (now) => {
+        const progress = Math.min(1, (now - started) / duration);
+        draw(progress);
+        if (progress < 1) {
+          raf = requestAnimationFrame(frame);
+          return;
+        }
+        window.setTimeout(() => {
+          context.clearRect(0, 0, width, height);
+          canvas.classList.remove("active");
+        }, 260);
+      };
+      window.cancelAnimationFrame(raf);
+      raf = requestAnimationFrame(frame);
+    };
+
+    window.setTimeout(pulse, 1200);
+    window.setInterval(pulse, 5200);
+  }
+
   function exportVisibleLog() {
     const lines = state.logEntries.filter(matchesLogFilter);
     if (!lines.length) {
@@ -1541,6 +1624,7 @@
       }
     });
     bindNameTooltip();
+    setupLogSignal();
 
     $("clearLogBtn").addEventListener("click", clearLog);
 
@@ -1849,6 +1933,7 @@
           ? runtime.groups.map((item) => item.label).join("、")
           : "自动检测",
         scan: runtime.running ? "预览模式：无真实扫描" : "",
+        scan_group: runtime.running ? "示例群" : "",
         success_count: 0,
         amount: "0.00",
         last_error: null,
@@ -2160,7 +2245,11 @@
         exit_close_qq: false,
         clear_log_on_run: false,
         repo_url: "https://github.com/wanwubujichenchen/HongBao-Hunter",
-        layout: "standard",
+        layout:
+          typeof localStorage !== "undefined" &&
+          localStorage.getItem("hb-layout") === "plus"
+            ? "plus"
+            : "standard",
       },
       logging: {
         dir: "",

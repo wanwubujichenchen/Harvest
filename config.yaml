@@ -65,7 +65,7 @@ ui:
   exit_close_qq: true
   clear_log_on_run: true
   repo_url: https://github.com/wanwubujichenchen/HongBao-Hunter
-  layout: standard
+  layout: plus
 logging:
   dir: ''
 schedule:

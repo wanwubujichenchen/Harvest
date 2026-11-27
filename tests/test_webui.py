@@ -58,11 +58,21 @@ class WebuiApiTest(unittest.TestCase):
 
     def test_poll_returns_lines_events_and_state(self) -> None:
         self.api._push_line("hello")
-        self.api._push_event({"event": "scan_summary", "rows": 3, "visible_rows": 2, "candidates": 1, "elapsed_ms": 12.5})
+        self.api._push_event(
+            {
+                "event": "scan_summary",
+                "group_name": "测试群",
+                "rows": 3,
+                "visible_rows": 2,
+                "candidates": 1,
+                "elapsed_ms": 12.5,
+            }
+        )
         result = self.api.poll(0, 0)
         self.assertEqual(result["lines"][0]["text"], "hello")
         self.assertEqual(result["events"][0]["record"]["event"], "scan_summary")
         self.assertIn("3 行", result["state"]["scan"])
+        self.assertEqual(result["state"]["scan_group"], "测试群")
 
         again = self.api.poll(result["line_seq"], result["event_seq"])
         self.assertEqual(again["lines"], [])

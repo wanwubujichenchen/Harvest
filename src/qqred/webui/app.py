@@ -73,22 +73,42 @@ def screen_size() -> tuple[int, int]:
 
 
 def apply_titlebar_theme(hwnd: int) -> None:
-    """把系统标题栏调成与页面命令栏一致的深色（Windows 11）。"""
+    """把系统标题栏调成与页面纸色背景一致（Windows 11）。"""
     try:
+        from ctypes import wintypes
+
         dwmapi = ctypes.windll.dwmapi
-        enabled = ctypes.c_int(1)
-        # 20 是新版属性，19 兼容早期 Windows 10/11 构建。
+        set_attribute = dwmapi.DwmSetWindowAttribute
+        set_attribute.argtypes = [
+            wintypes.HWND,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+        ]
+        set_attribute.restype = ctypes.c_long
+        light = ctypes.c_int(0)
+        # 20 是新版属性，19 兼容早期 Windows 10/11 构建；先关闭深色标题栏。
         for attribute in (20, 19):
-            dwmapi.DwmSetWindowAttribute(
-                hwnd, attribute, ctypes.byref(enabled), ctypes.sizeof(enabled)
-            )
-        caption = ctypes.c_int(0x00161616)  # COLORREF: 0x00BBGGRR
-        text = ctypes.c_int(0x00EDEDED)
-        border = ctypes.c_int(0x00161616)
+            set_attribute(hwnd, attribute, ctypes.byref(light), ctypes.sizeof(light))
+        caption = ctypes.c_int(0x00EAF1F3)  # 暖纸色 #F3F1EA，COLORREF: 0x00BBGGRR
+        text = ctypes.c_int(0x00161616)  # 墨色 #161616
+        border = ctypes.c_int(0x00CCD8DC)  # 细线灰 #DCD8CC
         for attribute, value in ((35, caption), (36, text), (34, border)):
-            dwmapi.DwmSetWindowAttribute(
-                hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value)
-            )
+            set_attribute(hwnd, attribute, ctypes.byref(value), ctypes.sizeof(value))
+        # 颜色属性写入后刷新一次非客户区，确保标题栏立即重绘。
+        set_window_pos = ctypes.windll.user32.SetWindowPos
+        set_window_pos.argtypes = [
+            wintypes.HWND,
+            wintypes.HWND,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            ctypes.c_int,
+            wintypes.UINT,
+        ]
+        set_window_pos(
+            hwnd, 0, 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0004 | 0x0020 | 0x0010
+        )
     except Exception:
         pass
 
@@ -220,10 +240,12 @@ class DesktopApp:
     def _apply_titlebar_theme(self) -> None:
         window = self.window
         native = getattr(window, "native", None)
-        if native is None:
+        handle = getattr(native, "Handle", None) if native is not None else None
+        if handle is None:
             return
         try:
-            apply_titlebar_theme(int(native.Handle))
+            hwnd = handle.ToInt64() if hasattr(handle, "ToInt64") else int(handle)
+            apply_titlebar_theme(int(hwnd))
         except Exception:
             pass
 

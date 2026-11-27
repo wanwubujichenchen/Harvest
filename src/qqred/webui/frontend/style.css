@@ -59,11 +59,60 @@ main {
 }
 
 .readout {
+  position: relative;
   min-width: 0;
   display: flex;
   flex-direction: column;
+  justify-content: center;
   gap: 0.12rem;
   padding: 0.55rem 0.8rem 0.6rem;
+}
+
+.readout > :not(.group-popover) {
+  position: relative;
+  z-index: 1;
+}
+
+.status-grid .readout::before,
+.stats-deck .readout::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+  background-image:
+    radial-gradient(
+      circle at 1px 1px,
+      color-mix(in srgb, var(--ef-ink) 8%, transparent) 1px,
+      transparent 1.2px
+    ),
+    linear-gradient(
+      to bottom,
+      transparent 0 42%,
+      color-mix(in srgb, var(--ef-signal) 12%, transparent) 48%,
+      transparent 58% 100%
+    );
+  background-size: 8px 8px, 100% 40%;
+  background-position: 0 0, 0 -150%;
+  background-repeat: repeat, no-repeat;
+  animation: readout-live 10s steps(24) infinite;
+}
+
+@keyframes readout-live {
+  from {
+    background-position: 0 0, 0 -150%;
+  }
+  to {
+    background-position: 16px 16px, 0 250%;
+  }
+}
+
+.readout-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 0.6rem;
+  min-width: 0;
 }
 
 .status-grid .readout + .readout,
@@ -115,6 +164,10 @@ main {
   text-align: left;
 }
 
+#scheduleText {
+  font-size: 0.95rem;
+}
+
 .readout-groups {
   position: relative;
 }
@@ -156,21 +209,27 @@ main {
 .group-count-tag {
   flex: none;
   padding: 0.04rem 0.4rem;
-  border: 1px solid var(--ef-ink);
-  background: var(--ef-signal);
-  color: var(--ef-on-signal);
+  border: 0;
+  background: var(--ef-chip);
+  color: var(--ef-ink-2);
   font-family: var(--ef-font-ui);
   font-size: 0.66rem;
   font-stretch: var(--ef-wide);
-  font-weight: 800;
+  font-weight: 700;
   letter-spacing: 0.02em;
   white-space: nowrap;
   clip-path: polygon(0 0, 100% 0, 100% calc(100% - 4px), calc(100% - 4px) 100%, 0 100%);
+  transition: background-color 0.12s, color 0.12s;
+}
+
+.group-summary:not(:disabled):hover .group-count-tag,
+.group-summary:focus-visible .group-count-tag {
+  background: color-mix(in srgb, var(--ef-ink) 14%, var(--ef-chip));
+  color: var(--ef-ink);
 }
 
 .group-summary[aria-expanded='true'] .group-count-tag {
   background: var(--ef-ink);
-  border-color: var(--ef-ink);
   color: var(--ef-panel);
 }
 
@@ -320,6 +379,7 @@ main {
   grid-column: 1;
   grid-row: 1 / span 2;
   min-height: 180px;
+  justify-content: flex-start;
   padding: 0;
   border-right: 1px solid var(--ef-rule);
   background:
@@ -331,8 +391,13 @@ main {
     var(--ef-panel);
 }
 
-.layout-plus .readout-amount > .readout-label {
+.layout-plus .readout-amount > .readout-head {
   padding: 10px 14px 0;
+}
+
+.layout-plus .readout-amount > .readout-head .readout-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .layout-plus .readout-amount > #statsText {
@@ -373,7 +438,7 @@ main {
   align-items: flex-start;
   justify-content: center;
   gap: 0.2rem;
-  padding: 4px 14px 14px;
+  padding: 2px 14px 14px;
   border: 0;
   background: transparent;
   color: var(--ef-ink);
@@ -414,8 +479,8 @@ main {
 }
 
 .plus-action-kicker {
-  position: relative;
-  z-index: 2;
+  display: none;
+  flex: none;
   color: var(--ef-ink-2);
   font-family: var(--ef-font-ui);
   font-size: 0.62rem;
@@ -423,6 +488,11 @@ main {
   font-weight: 600;
   letter-spacing: 0.14em;
   text-transform: uppercase;
+  white-space: nowrap;
+}
+
+.layout-plus .plus-action-kicker {
+  display: inline-block;
 }
 
 .plus-action-text {
@@ -635,6 +705,17 @@ main {
 
 .panel-toolbar input[type='text'] {
   min-width: 190px;
+  border-color: color-mix(in srgb, var(--ef-rule) 62%, var(--ef-panel));
+}
+
+.panel-toolbar input[type='text']:hover {
+  border-color: var(--ef-rule);
+}
+
+.panel-toolbar input[type='text']:focus-visible {
+  border-color: var(--ef-ink-2);
+  outline: 0;
+  box-shadow: inset 0 -2px 0 var(--ef-signal);
 }
 
 .panel-toolbar select {
@@ -853,6 +934,27 @@ input[type='checkbox'] {
 }
 
 /* ---------- 运行日志 ---------- */
+
+#panel-log {
+  position: relative;
+}
+
+.log-signal {
+  position: absolute;
+  right: 10px;
+  bottom: -4px;
+  z-index: 4;
+  width: 224px;
+  height: 16px;
+  pointer-events: none;
+  image-rendering: pixelated;
+  opacity: 0;
+  transition: opacity 0.12s linear;
+}
+
+.log-signal.active {
+  opacity: 1;
+}
 
 .log {
   flex: 1;
@@ -1424,5 +1526,14 @@ label.check.span2 {
   select,
   textarea {
     transition: none;
+  }
+
+  .status-grid .readout::before,
+  .stats-deck .readout::before {
+    animation: none;
+  }
+
+  .log-signal {
+    display: none;
   }
 }
