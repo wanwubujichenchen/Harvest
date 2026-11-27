@@ -215,7 +215,10 @@ class ConfigTest(unittest.TestCase):
         self.assertEqual(config.ui.exit_default_action, "quit")
         self.assertFalse(config.ui.exit_close_qq)
         self.assertFalse(config.ui.clear_log_on_run)
-        self.assertTrue(config.ui.exit_prompt_text)
+        self.assertEqual(config.ui.config_apply_mode, "next_run")
+        self.assertFalse(config.policy.skip_self)
+        self.assertFalse(config.schedule.stop_manual)
+        self.assertTrue(config.schedule.run_when_closed)
 
     def test_only_normal_and_lucky_are_allowed(self) -> None:
         for type_name in ("exclusive", "voice", "password"):

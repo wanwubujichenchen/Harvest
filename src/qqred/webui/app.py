@@ -281,6 +281,15 @@ class DesktopApp:
     def _on_closing(self) -> bool:
         if self.quitting or self.tray is None:
             return True
+        # 关闭窗口交给前端按“显示关闭退出弹窗”设置处理，而不是无条件隐藏。
+        try:
+            handled = self.window.evaluate_js(
+                "Boolean(window.hbRequestExit) && (window.hbRequestExit(), true)"
+            )
+            if handled:
+                return False
+        except Exception:
+            pass
         try:
             self.window.hide()
         except Exception:

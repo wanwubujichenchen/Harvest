@@ -13,8 +13,11 @@
     pollTimer: null,
     lastErrorToast: false,
     confirmResolver: null,
-    detectingGroups: false,
-    groupsSignature: "",
+    scheduleRanges: [],
+    scheduleDrafts: [{ start: "", end: "" }],
+    scheduleEdits: {},
+    quietRange: "",
+    quietExtras: [],
     statsScope: "current",
     statsFilter: "",
     statsSort: { key: "amount", dir: "desc" },
@@ -98,7 +101,11 @@
       appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
     }
     refreshEnvironment().then((env) => {
-      if (env && env.qq_running) refreshGroups();
+      if (env && env.qq_path && !$("qqPath").value) {
+        $("qqPath").value = env.qq_path;
+        state.baseConfig.platform.qq_path = env.qq_path;
+        scheduleConfigSave();
+      }
     });
     if (!boot.config.app.onboarded) {
       window.setTimeout(() => maybeOnboard(), 400);
@@ -108,15 +115,21 @@
   function fillForm(config) {
     state.fillingForm = true;
     try {
-      $("selfName").value = config.session.self_name || "";
       const types = config.policy.allowed_types || [];
       $("typeNormal").checked = types.includes("normal");
       $("typeLucky").checked = types.includes("lucky");
       $("skipSelf").checked = Boolean(config.policy.skip_self);
-      $("cooldown").value = config.policy.cooldown_seconds ?? 3;
-      $("maxHour").value = config.policy.max_actions_per_hour ?? 0;
-      $("maxDay").value = config.policy.max_actions_per_day ?? 0;
-      $("quietHours").value = (config.policy.quiet_hours || []).join(", ");
+      setNumberField("cooldown", config.policy.cooldown_seconds ?? 3);
+      setNumberField("maxHour", config.policy.max_actions_per_hour || "");
+      setNumberField("maxDay", config.policy.max_actions_per_day || "");
+      const quiet = (config.policy.quiet_hours || [])[0] || "";
+      const quietParts = splitTimeRange(quiet);
+      $("quietStart").value = quietParts.start;
+      $("quietEnd").value = quietParts.end;
+      state.quietRange = quietParts.start && quietParts.end ? quiet : "";
+      state.quietExtras = (config.policy.quiet_hours || []).slice(1);
+      setFieldError("quietHoursError", "");
+      updateQuietCrossBadge();
       $("freshRows").value = config.perception.fresh_row_window ?? 3;
       $("scrollBottom").checked = Boolean(config.action.scroll_to_bottom);
       $("restoreForeground").checked = Boolean(config.action.restore_foreground);
@@ -127,15 +140,23 @@
       $("exitPromptEnabled").checked = ui.exit_prompt_enabled !== false;
       $("exitCloseQqDefault").checked = Boolean(ui.exit_close_qq);
       $("exitDefaultAction").value = ui.exit_default_action || "quit";
-      $("exitPromptText").value = ui.exit_prompt_text || "";
+      $("configApplyMode").value =
+        ui.config_apply_mode === "immediate" ? "immediate" : "next_run";
       const schedule = config.schedule || {};
       $("scheduleEnabled").checked = Boolean(schedule.enabled);
       const days = Array.isArray(schedule.days) ? schedule.days : [];
       for (let day = 1; day <= 7; day += 1) {
         $(`day${day}`).checked = days.includes(day);
       }
-      $("scheduleRanges").value = (schedule.ranges || []).join("\n");
-      $("scheduleStopOutside").checked = schedule.stop_outside !== false;
+      state.scheduleRanges = Array.isArray(schedule.ranges)
+        ? [...schedule.ranges]
+        : [];
+      state.scheduleDrafts = [{ start: "", end: "" }];
+      state.scheduleEdits = {};
+      renderScheduleRanges();
+      $("scheduleStopManual").checked = Boolean(schedule.stop_manual);
+      $("scheduleRunWhenClosed").checked = schedule.run_when_closed !== false;
+      updateScheduleMask();
       const startup = config.startup || {};
       $("startupEnabled").checked = Boolean(startup.enabled);
       $("startupLaunchQq").checked = Boolean(startup.launch_qq);
@@ -161,7 +182,6 @@
     config.session.window_mode = "independent_windows";
     config.session.window_title = config.session.window_title || "QQ";
     config.session.target_chat = null;
-    config.session.self_name = $("selfName").value.trim() || null;
     config.platform = config.platform || {};
     config.platform.qq_path = $("qqPath").value.trim();
 
@@ -169,13 +189,20 @@
     if ($("typeNormal").checked) config.policy.allowed_types.push("normal");
     if ($("typeLucky").checked) config.policy.allowed_types.push("lucky");
     config.policy.skip_self = $("skipSelf").checked;
-    config.policy.cooldown_seconds = Number($("cooldown").value || 3);
-    config.policy.max_actions_per_hour = Number($("maxHour").value || 0);
-    config.policy.max_actions_per_day = Number($("maxDay").value || 0);
-    config.policy.quiet_hours = $("quietHours").value
-      .split(/[,，;；\s]+/)
-      .map((item) => item.trim())
-      .filter(Boolean);
+    config.policy.cooldown_seconds = readCooldown(
+      config.policy.cooldown_seconds ?? 3,
+    );
+    config.policy.max_actions_per_hour = readLimit(
+      "maxHour",
+      config.policy.max_actions_per_hour ?? 0,
+    );
+    config.policy.max_actions_per_day = readLimit(
+      "maxDay",
+      config.policy.max_actions_per_day ?? 0,
+    );
+    config.policy.quiet_hours = state.quietRange
+      ? [state.quietRange, ...(state.quietExtras || [])]
+      : [];
     config.policy.allow_automatic = true;
 
     config.perception.fresh_row_window = Number($("freshRows").value || 3);
@@ -186,8 +213,8 @@
     config.ui.exit_prompt_enabled = $("exitPromptEnabled").checked;
     config.ui.exit_close_qq = $("exitCloseQqDefault").checked;
     config.ui.exit_default_action = $("exitDefaultAction").value;
-    config.ui.exit_prompt_text =
-      $("exitPromptText").value.trim() || "退出 HongBao Hunter？";
+    config.ui.config_apply_mode =
+      $("configApplyMode").value === "immediate" ? "immediate" : "next_run";
     config.ui.clear_log_on_run = $("clearLogOnRun").checked;
 
     config.schedule = config.schedule || {};
@@ -196,11 +223,9 @@
     for (let day = 1; day <= 7; day += 1) {
       if ($(`day${day}`).checked) config.schedule.days.push(day);
     }
-    config.schedule.ranges = $("scheduleRanges").value
-      .split(/\r?\n|[,，;；]/)
-      .map((item) => item.trim())
-      .filter(Boolean);
-    config.schedule.stop_outside = $("scheduleStopOutside").checked;
+    config.schedule.ranges = [...state.scheduleRanges];
+    config.schedule.stop_manual = $("scheduleStopManual").checked;
+    config.schedule.run_when_closed = $("scheduleRunWhenClosed").checked;
 
     config.startup = config.startup || {};
     config.startup.enabled = $("startupEnabled").checked;
@@ -213,6 +238,333 @@
       "https://github.com/wanwubujichenchen/HongBao-Hunter";
     config.ui.layout = state.layoutChoice;
     return config;
+  }
+
+  function readCooldown(fallback) {
+    const raw = $("cooldown").value.trim();
+    if (!raw) return fallback;
+    const value = Number.parseInt(raw, 10);
+    return Number.isFinite(value) && value >= 1 && value <= 3600
+      ? value
+      : fallback;
+  }
+
+  function readLimit(inputId, fallback) {
+    const raw = $(inputId).value.trim();
+    if (!raw) return 0;
+    const value = Number.parseInt(raw, 10);
+    return Number.isFinite(value) && value >= 1 && value <= 10000
+      ? value
+      : fallback;
+  }
+
+  function splitTimeRange(text) {
+    const match = /^(\d{2}:\d{2})-(\d{2}:\d{2})$/.exec(String(text || ""));
+    return match ? { start: match[1], end: match[2] } : { start: "", end: "" };
+  }
+
+  function clockMinutes(value) {
+    const [hour, minute] = String(value || "")
+      .split(":")
+      .map((item) => Number.parseInt(item, 10));
+    if (!Number.isFinite(hour) || !Number.isFinite(minute)) return NaN;
+    return hour * 60 + minute;
+  }
+
+  function rangeSegments(start, end) {
+    const startAt = clockMinutes(start);
+    const endAt = clockMinutes(end);
+    if (!Number.isFinite(startAt) || !Number.isFinite(endAt) || startAt === endAt) {
+      return null;
+    }
+    if (startAt < endAt) return [[startAt, endAt]];
+    return [
+      [startAt, 1440],
+      [0, endAt],
+    ];
+  }
+
+  function rangesConflict(aStart, aEnd, bStart, bEnd) {
+    const left = rangeSegments(aStart, aEnd);
+    const right = rangeSegments(bStart, bEnd);
+    if (!left || !right) return false;
+    return left.some((a) => right.some((b) => a[0] < b[1] && b[0] < a[1]));
+  }
+
+  function quietRanges() {
+    const result = [];
+    if (state.quietRange) {
+      const parts = splitTimeRange(state.quietRange);
+      if (parts.start && parts.end) result.push(parts);
+    }
+    for (const item of state.quietExtras || []) {
+      const parts = splitTimeRange(item);
+      if (parts.start && parts.end) result.push(parts);
+    }
+    return result;
+  }
+
+  function setFieldError(id, message) {
+    const element = $(id);
+    if (!element) return;
+    element.textContent = message || "";
+  }
+
+  function setNumberField(id, value) {
+    const input = $(id);
+    if (!input) return;
+    input.value = value === "" || value == null ? "" : String(value);
+    input.dataset.lastValid = input.value;
+    setFieldError(`${id}Error`, "");
+  }
+
+  function bindNumberGuard(inputId, errorId, min, max, allowEmpty) {
+    const input = $(inputId);
+    if (!input) return;
+    input.dataset.lastValid = input.value;
+    const showError = () => setFieldError(errorId, "输入非法，请重新输入");
+    const clearError = () => setFieldError(errorId, "");
+
+    input.addEventListener("input", () => {
+      const cleaned = input.value.replace(/[^\d]/g, "");
+      if (cleaned !== input.value) {
+        input.value = cleaned;
+        showError();
+      }
+      const raw = input.value.trim();
+      if (!raw) {
+        if (allowEmpty) clearError();
+        return;
+      }
+      const value = Number.parseInt(raw, 10);
+      if (!Number.isFinite(value) || value < min || value > max) {
+        input.value = "";
+        showError();
+        return;
+      }
+      input.dataset.lastValid = String(value);
+      clearError();
+    });
+
+    input.addEventListener("blur", () => {
+      const raw = input.value.trim();
+      if (!raw) {
+        if (allowEmpty) {
+          clearError();
+          return;
+        }
+        input.value = input.dataset.lastValid || String(min);
+        showError();
+        return;
+      }
+      const value = Number.parseInt(raw, 10);
+      if (!Number.isFinite(value) || value < min || value > max) {
+        input.value = "";
+        showError();
+      } else {
+        input.dataset.lastValid = String(value);
+        clearError();
+      }
+    });
+  }
+
+  function updateQuietCrossBadge() {
+    const start = $("quietStart").value;
+    const end = $("quietEnd").value;
+    const cross =
+      Boolean(start) && Boolean(end) && clockMinutes(end) < clockMinutes(start);
+    $("quietCrossBadge").classList.toggle("hidden", !cross);
+  }
+
+  function updateRangeCrossBadge(row) {
+    const start = row.querySelector('[data-field="start"]').value;
+    const end = row.querySelector('[data-field="end"]').value;
+    const cross =
+      Boolean(start) && Boolean(end) && clockMinutes(end) < clockMinutes(start);
+    const badge = row.querySelector(".cross-day-badge");
+    if (badge) badge.classList.toggle("hidden", !cross);
+  }
+
+  function updateScheduleMask() {
+    const body = $("scheduleBody");
+    if (!body) return;
+    body.classList.toggle("is-disabled", !$("scheduleEnabled").checked);
+  }
+
+  function buildRangeRow(kind, index, start, end) {
+    const row = document.createElement("div");
+    row.className = `range-row${kind === "draft" ? " is-draft" : ""}`;
+    row.dataset.kind = kind;
+    row.dataset.index = String(index);
+    row.innerHTML = `
+      <label class="time-field"><span>开始</span><input type="time" step="60" data-field="start" value="${start}"></label>
+      <span class="range-arrow">→</span>
+      <label class="time-field"><span>结束</span><span class="time-input-wrap"><input type="time" step="60" data-field="end" value="${end}"><span class="cross-day-badge hidden">+1</span></span></label>
+      <div class="range-row-actions">
+        <button class="ef-btn small" type="button" data-action="submit">${kind === "draft" ? "添加" : "更新"}</button>
+        <button class="ef-btn small" type="button" data-action="delete">删除</button>
+      </div>
+      <small class="field-error" aria-live="polite"></small>
+    `;
+    updateRangeCrossBadge(row);
+    return row;
+  }
+
+  function renderScheduleRanges() {
+    const list = $("scheduleRangeList");
+    if (!list) return;
+    list.innerHTML = "";
+    state.scheduleRanges.forEach((text, index) => {
+      const parsed = splitTimeRange(text);
+      const edit = state.scheduleEdits[index] || parsed;
+      list.appendChild(buildRangeRow("saved", index, edit.start, edit.end));
+    });
+    state.scheduleDrafts.forEach((draft, index) => {
+      list.appendChild(buildRangeRow("draft", index, draft.start, draft.end));
+    });
+  }
+
+  function validateScheduleRange(row, kind, index, start, end) {
+    if (!start || !end) return "请选择开始和结束时间";
+    if (start === end) return "开始和结束时间不能相同";
+    const text = `${start}-${end}`;
+    const duplicated = state.scheduleRanges.some(
+      (item, itemIndex) =>
+        item === text && !(kind === "saved" && itemIndex === index),
+    );
+    if (duplicated) return "该时间段已存在";
+    for (const quiet of quietRanges()) {
+      if (rangesConflict(start, end, quiet.start, quiet.end)) {
+        return "与静默时段冲突";
+      }
+    }
+    if (row) row.querySelector(".field-error").textContent = "";
+    return "";
+  }
+
+  async function submitScheduleRange(row, kind, index) {
+    const start = row.querySelector('[data-field="start"]').value;
+    const end = row.querySelector('[data-field="end"]').value;
+    const error = validateScheduleRange(row, kind, index, start, end);
+    if (error) {
+      row.querySelector(".field-error").textContent = error;
+      return;
+    }
+    const text = `${start}-${end}`;
+    if (kind === "saved") {
+      state.scheduleRanges[index] = text;
+      delete state.scheduleEdits[index];
+    } else {
+      state.scheduleRanges.push(text);
+      if (state.scheduleDrafts.length === 1) {
+        state.scheduleDrafts = [{ start: "", end: "" }];
+      } else {
+        state.scheduleDrafts.splice(index, 1);
+      }
+    }
+    state.scheduleEdits = {};
+    renderScheduleRanges();
+    await persistConfigNow();
+    toast(kind === "saved" ? "时间段已更新" : "时间段已添加");
+  }
+
+  async function deleteScheduleRange(kind, index) {
+    if (kind === "saved") {
+      state.scheduleRanges.splice(index, 1);
+    } else if (state.scheduleDrafts.length === 1) {
+      state.scheduleDrafts[0] = { start: "", end: "" };
+    } else {
+      state.scheduleDrafts.splice(index, 1);
+    }
+    state.scheduleEdits = {};
+    renderScheduleRanges();
+    await persistConfigNow();
+  }
+
+  function addScheduleDraft() {
+    state.scheduleDrafts.push({ start: "", end: "" });
+    renderScheduleRanges();
+    const rows = $("scheduleRangeList").querySelectorAll('.range-row[data-kind="draft"]');
+    const last = rows[rows.length - 1];
+    if (last) last.querySelector('[data-field="start"]').focus();
+  }
+
+  function handleScheduleRangeInput(event) {
+    const row = event.target.closest(".range-row");
+    if (!row || !event.target.dataset.field) return;
+    updateRangeCrossBadge(row);
+    row.querySelector(".field-error").textContent = "";
+    const start = row.querySelector('[data-field="start"]').value;
+    const end = row.querySelector('[data-field="end"]').value;
+    const kind = row.dataset.kind;
+    const index = Number(row.dataset.index);
+    if (kind === "draft") {
+      state.scheduleDrafts[index] = { start, end };
+    } else {
+      state.scheduleEdits[index] = { start, end };
+    }
+  }
+
+  async function handleScheduleRangeClick(event) {
+    const button = event.target.closest("button[data-action]");
+    if (!button) return;
+    const row = button.closest(".range-row");
+    if (!row) return;
+    const kind = row.dataset.kind;
+    const index = Number(row.dataset.index);
+    if (button.dataset.action === "delete") {
+      await deleteScheduleRange(kind, index);
+      return;
+    }
+    await submitScheduleRange(row, kind, index);
+  }
+
+  async function commitQuietRange() {
+    const start = $("quietStart").value;
+    const end = $("quietEnd").value;
+    updateQuietCrossBadge();
+    if (!start && !end) {
+      state.quietRange = "";
+      state.quietExtras = [];
+      setFieldError("quietHoursError", "");
+      await persistConfigNow();
+      return;
+    }
+    if (!start || !end) {
+      setFieldError("quietHoursError", "输入非法，请重新输入");
+      return;
+    }
+    if (start === end) {
+      $("quietEnd").value = "";
+      updateQuietCrossBadge();
+      setFieldError("quietHoursError", "输入非法，请重新输入");
+      return;
+    }
+    const conflict = state.scheduleRanges.find((item) => {
+      const parts = splitTimeRange(item);
+      return (
+        parts.start &&
+        parts.end &&
+        rangesConflict(start, end, parts.start, parts.end)
+      );
+    });
+    if (conflict) {
+      setFieldError("quietHoursError", `与时间段 ${conflict} 冲突`);
+      return;
+    }
+    state.quietRange = `${start}-${end}`;
+    setFieldError("quietHoursError", "");
+    await persistConfigNow();
+  }
+
+  async function clearQuietRange() {
+    $("quietStart").value = "";
+    $("quietEnd").value = "";
+    state.quietRange = "";
+    state.quietExtras = [];
+    setFieldError("quietHoursError", "");
+    updateQuietCrossBadge();
+    await persistConfigNow();
   }
 
   function applyLayout(layout) {
@@ -275,29 +627,6 @@
     }
   }
 
-  async function syncScheduleTask(action) {
-    const button = action === "register" ? $("registerTaskBtn") : $("removeTaskBtn");
-    button.disabled = true;
-    try {
-      await ensureConfigSaved();
-      const result = await api().sync_schedule_task(action);
-      if (!result || !result.ok) {
-        toast(
-          (result && result.error) ||
-            (action === "register" ? "注册任务计划失败" : "移除任务计划失败"),
-          true,
-        );
-      } else {
-        toast(result.message || "任务计划已更新");
-      }
-    } catch (error) {
-      toast(`任务计划操作失败：${error}`, true);
-    } finally {
-      button.disabled = false;
-      refreshScheduleStatus(true);
-    }
-  }
-
   async function ensureConfigSaved() {
     window.clearTimeout(state.configSaveTimer);
     if (!state.configSaving) {
@@ -309,42 +638,49 @@
     }
   }
 
+  async function persistConfigNow() {
+    window.clearTimeout(state.configSaveTimer);
+    const deadline = Date.now() + 1500;
+    while (state.configSaving && Date.now() < deadline) {
+      await delay(50);
+    }
+    await saveConfigNow();
+  }
+
   async function refreshScheduleStatus(includeTask = false) {
     if (!state.initialized || state.scheduleLoading) return;
     state.scheduleLoading = true;
     try {
       const data = await api().schedule_status(Boolean(includeTask));
       if (!data || !data.ok) {
-        $("scheduleStatusText").textContent =
+        $("scheduleTaskHint").textContent =
           (data && data.error) || "读取定时状态失败";
         return;
       }
       state.lastScheduleAt = Date.now();
       renderScheduleStatus(data);
     } catch (error) {
-      $("scheduleStatusText").textContent = `读取定时状态失败：${error}`;
+      $("scheduleTaskHint").textContent = `读取定时状态失败：${error}`;
     } finally {
       state.scheduleLoading = false;
     }
   }
 
   function renderScheduleStatus(data) {
-    const plan = data.plan || {};
     const scheduler = data.scheduler || {};
     const task = data.task || {};
-    const parts = [];
-    parts.push(`计划：${plan.description || "未设置"}`);
-    parts.push(`状态：${scheduler.message || "-"}`);
-    if (plan.next) {
-      parts.push(`下次：${shortTime(plan.next.start)}（${plan.next.range}）`);
-    }
-    if (task.checked) {
-      parts.push(`任务计划：${task.registered ? "已注册" : "未注册"}`);
-    }
+    let hint = "";
     if (!data.packaged) {
-      parts.push("源码运行：不会注册任务计划/开机自启");
+      hint =
+        "源码运行不会注册任务计划；打包版会在启用并允许退出后执行时写入系统任务。";
+    } else if (task.checked) {
+      hint = task.registered
+        ? "任务计划：已注册"
+        : "任务计划：未注册（保存设置后自动同步）";
+    } else {
+      hint = "任务计划状态：未知";
     }
-    $("scheduleStatusText").textContent = parts.join(" · ");
+    $("scheduleTaskHint").textContent = hint;
 
     const startup = data.startup || {};
     $("startupStatusText").textContent =
@@ -352,12 +688,6 @@
       ` · 配置：${startup.enabled ? "启用" : "关闭"}` +
       ` · QQ 连锁：${startup.launch_qq ? "开启" : "关闭"}`;
     renderScheduleCard(scheduler);
-  }
-
-  function shortTime(value) {
-    if (!value) return "-";
-    const text = String(value);
-    return `${text.slice(5, 10)} ${text.slice(11, 16)}`.trim() || "-";
   }
 
   function localDateKey(date) {
@@ -945,7 +1275,6 @@
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
     renderScheduleCard(snapshot.schedule);
     renderGroupSummary(snapshot.groups, snapshot.window_status);
-    renderGroups(snapshot.groups, snapshot.window_status);
     renderPlusAction(snapshot);
 
     $("startBtn").disabled = running;
@@ -970,34 +1299,6 @@
     return { automatic: "自动领取", observe: "只观察", assist: "人工确认" }[mode] || mode || "-";
   }
 
-  function groupStatusInfo(item, detail) {
-    if (detail.error) {
-      return { tone: "err", text: `扫描失败：${detail.error}` };
-    }
-    if (detail.at_bottom === false) {
-      return {
-        tone: "warn",
-        text: `未在底部 · 自动模式会跳过（${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"}）`,
-      };
-    }
-    if (detail.at_bottom === true) {
-      return {
-        tone: "ok",
-        text: `已就绪 · ${detail.rows ?? "-"} 行 / 可见 ${detail.visible_rows ?? "-"} · ${detail.elapsed_ms ?? "-"}ms`,
-      };
-    }
-    if (detail.rows != null) {
-      return {
-        tone: "warn",
-        text: `底部状态未知 · ${detail.rows} 行，请保持窗口显示最新消息`,
-      };
-    }
-    return {
-      tone: "",
-      text: item.minimized ? "已最小化 · 等待扫描" : "等待扫描",
-    };
-  }
-
   function groupBriefStatus(item, detail) {
     if (detail.error) return { tone: "err", text: "扫描失败" };
     if (detail.at_bottom === false) return { tone: "warn", text: "未在底部" };
@@ -1006,45 +1307,6 @@
     }
     if (detail.rows != null) return { tone: "warn", text: `${detail.rows} 行` };
     return { tone: "", text: item.minimized ? "已最小化" : "等待扫描" };
-  }
-
-  function renderGroups(groups, statuses) {
-    const list = $("groupWindowList");
-    if (!list) return;
-    const items = Array.isArray(groups) ? groups : [];
-    const statusMap = statuses && typeof statuses === "object" ? statuses : {};
-    const signature = JSON.stringify({ items, statusMap });
-    if (signature === state.groupsSignature) return;
-    state.groupsSignature = signature;
-    list.innerHTML = "";
-    if (!items.length) {
-      const empty = document.createElement("li");
-      empty.className = "group-empty";
-      empty.textContent = "未检测到群窗口。请在 QQ 中把目标群拖出为独立聊天窗口。";
-      list.appendChild(empty);
-      return;
-    }
-    for (const item of items) {
-      const row = document.createElement("li");
-      const info = document.createElement("div");
-      info.className = "group-info";
-      const name = document.createElement("strong");
-      name.textContent = item.label || item.name || "未命名群";
-      const meta = document.createElement("span");
-      meta.className = "hint";
-      meta.textContent = `${item.hwnd || ""}${item.minimized ? " · 已最小化" : ""}`;
-      info.append(name, meta);
-
-      const status = document.createElement("span");
-      status.className = "group-status";
-      const detail = statusMap[item.hwnd] || {};
-      const statusInfo = groupStatusInfo(item, detail);
-      if (statusInfo.tone) status.classList.add(statusInfo.tone);
-      status.textContent = statusInfo.text;
-
-      row.append(info, status);
-      list.appendChild(row);
-    }
   }
 
   function renderGroupSummary(groups, statuses) {
@@ -1166,7 +1428,7 @@
         refreshStats();
       }
       if (
-        $("panel-settings").classList.contains("active")
+        $("panel-config").classList.contains("active")
         && Date.now() - state.lastScheduleAt > 10000
       ) {
         refreshScheduleStatus(false);
@@ -1207,8 +1469,6 @@
       toast(`定时任务：${record.message || "启动受阻"}`, true);
     } else if (event === "schedule_task_error") {
       toast(`任务计划：${record.message || "同步失败"}`, true);
-    } else if (event === "group_windows") {
-      renderGroups(record.groups || []);
     } else if (event === "grab_finished" && record.status === "success") {
       const group = record.group_name ? `${record.group_name} · ` : "";
       toast(`领取成功：${group}${record.amount ?? "-"} 元`);
@@ -1504,8 +1764,10 @@
       panel.classList.toggle("active", panel.id === `panel-${name}`);
     });
     if (name === "stats") refreshStats();
-    if (name === "settings") {
+    if (name === "config") {
       refreshScheduleStatus(true);
+    }
+    if (name === "settings") {
       refreshPathsStatus();
     }
   }
@@ -1534,7 +1796,14 @@
         scheduleConfigSave();
         toast("已检测到 QQ 路径");
       } else {
-        toast("未检测到 QQ，请手动选择 QQ.exe 路径", true);
+        toast("未检测到 QQ，请选择 QQ.exe 路径", true);
+      }
+    });
+    $("qqPath").addEventListener("click", chooseQqPath);
+    $("qqPath").addEventListener("keydown", (event) => {
+      if (event.key === "Enter" || event.key === " ") {
+        event.preventDefault();
+        chooseQqPath();
       }
     });
 
@@ -1554,21 +1823,24 @@
     $("settingsForm").addEventListener("input", scheduleConfigSave);
     $("settingsForm").addEventListener("change", scheduleConfigSave);
 
-    $("refreshScheduleBtn").addEventListener("click", () => {
-      refreshScheduleStatus(true);
-    });
-    $("registerTaskBtn").addEventListener("click", () => {
-      syncScheduleTask("register");
-    });
-    $("removeTaskBtn").addEventListener("click", () => {
-      syncScheduleTask("remove");
-    });
+    $("scheduleEnabled").addEventListener("change", updateScheduleMask);
+    $("scheduleRangeList").addEventListener("input", handleScheduleRangeInput);
+    $("scheduleRangeList").addEventListener("change", handleScheduleRangeInput);
+    $("scheduleRangeList").addEventListener("click", handleScheduleRangeClick);
+    $("addScheduleRangeBtn").addEventListener("click", addScheduleDraft);
+    $("quietStart").addEventListener("input", updateQuietCrossBadge);
+    $("quietEnd").addEventListener("input", updateQuietCrossBadge);
+    $("quietStart").addEventListener("change", commitQuietRange);
+    $("quietEnd").addEventListener("change", commitQuietRange);
+    $("clearQuietBtn").addEventListener("click", clearQuietRange);
+    bindNumberGuard("cooldown", "cooldownError", 1, 3600, false);
+    bindNumberGuard("maxHour", "maxHourError", 1, 10000, true);
+    bindNumberGuard("maxDay", "maxDayError", 1, 10000, true);
+
     $("chooseLogDirBtn").addEventListener("click", chooseLogDir);
     $("openLogDirBtn").addEventListener("click", openLogDir);
     $("openRepoBtn").addEventListener("click", () => openRepo(false));
     $("openIssuesBtn").addEventListener("click", () => openRepo(true));
-
-    $("refreshGroupsBtn").addEventListener("click", () => refreshGroups());
 
     $("statsScope").querySelectorAll(".segment").forEach((button) => {
       button.addEventListener("click", () => {
@@ -1665,7 +1937,9 @@
   async function refreshEnvironment() {
     try {
       const env = await api().environment_status();
-      if (env && env.ok) updateEnvHint(env);
+      if (env && env.ok) {
+        $("qqEnvHint").textContent = "示例：C:\\Program Files\\Tencent\\QQNT\\QQ.exe";
+      }
       return env;
     } catch (error) {
       $("qqEnvHint").textContent = `环境检查失败：${error}`;
@@ -1673,36 +1947,22 @@
     }
   }
 
-  function updateEnvHint(env) {
-    const parts = [];
-    parts.push(env.qq_path ? `QQ：${env.qq_path}` : "QQ：未检测到");
-    parts.push(env.qq_running ? "运行中" : "未运行");
-    parts.push(env.qq_accessibility ? "辅助功能已启用" : "辅助功能未启用");
-    $("qqEnvHint").textContent = parts.join(" · ");
-  }
-
-  async function refreshGroups() {
-    if (state.detectingGroups) return;
-    const button = $("refreshGroupsBtn");
-    state.detectingGroups = true;
-    button.disabled = true;
-    $("groupHint").textContent = "正在检测 QQ 群窗口（首次可能需要几秒）…";
+  async function chooseQqPath() {
     try {
-      const result = await api().detect_windows();
+      const result = await api().choose_qq_file();
       if (!result || !result.ok) {
-        $("groupHint").textContent = (result && result.error) || "检测失败";
+        if (!(result && result.cancelled)) {
+          toast((result && result.error) || "选择 QQ 程序失败", true);
+        }
         return;
       }
-      const groups = result.groups || [];
-      renderGroups(groups);
-      $("groupHint").textContent = groups.length
-        ? `已检测到 ${groups.length} 个群窗口；系统会逐群扫描，关闭窗口后自动移除。`
-        : "未检测到群窗口。请在 QQ 中把目标群拖出为独立聊天窗口。";
+      $("qqPath").value = result.path || "";
+      state.baseConfig.platform = state.baseConfig.platform || {};
+      state.baseConfig.platform.qq_path = result.path || "";
+      await persistConfigNow();
+      toast("已保存 QQ 程序路径");
     } catch (error) {
-      $("groupHint").textContent = `检测失败：${error}`;
-    } finally {
-      state.detectingGroups = false;
-      button.disabled = false;
+      toast(`选择 QQ 程序失败：${error}`, true);
     }
   }
 
@@ -1712,7 +1972,7 @@
     const env = await refreshEnvironment();
     const lines = [
       "系统将检查并配置以下内容：",
-      `• QQ 程序：${(env && env.qq_path) || "未检测到（可在配置页手动指定）"}`,
+      `• QQ 程序：${(env && env.qq_path) || "未检测到（可在设置页选择 QQ.exe）"}`,
       `• QQ 状态：${env && env.qq_running ? "运行中" : "未运行"}`,
       `• 辅助功能参数：${env && env.qq_accessibility ? "已启用" : "未启用"}`,
       "• WebView2：已就绪",
@@ -1795,10 +2055,6 @@
 
       const message = (result && result.error) || "启动失败";
       showStartHint(message);
-      if (result && result.code === "group_windows_not_found") {
-        // 只刷新群窗口列表，不强制切换页面；当前停留页保持不变。
-        refreshGroups();
-      }
       toast(message, true);
       return false;
     } catch (error) {
@@ -1840,21 +2096,32 @@
     if (resolve) resolve({ ok, checked: $("confirmCheck").checked });
   }
 
+  const EXIT_PROMPT_TEXT =
+    "退出 HongBao Hunter？\n\n" +
+    "最小化到托盘后程序仍会继续运行；退出程序将停止当前运行。";
+
   function requestExit() {
     const ui = (state.baseConfig && state.baseConfig.ui) || {};
-    if (ui.exit_prompt_enabled === false) {
-      applyExitAction(
-        ui.exit_default_action || "quit",
-        Boolean(ui.exit_close_qq),
-      );
+    const promptEnabled = $("exitPromptEnabled")
+      ? $("exitPromptEnabled").checked
+      : ui.exit_prompt_enabled !== false;
+    const closeQq = $("exitCloseQqDefault")
+      ? $("exitCloseQqDefault").checked
+      : Boolean(ui.exit_close_qq);
+    const defaultAction = $("exitDefaultAction")
+      ? $("exitDefaultAction").value
+      : ui.exit_default_action || "quit";
+    if (!promptEnabled) {
+      applyExitAction(defaultAction, closeQq);
       return;
     }
-    $("exitMessage").textContent =
-      ui.exit_prompt_text || "退出 HongBao Hunter？";
-    $("exitCloseQq").checked = Boolean(ui.exit_close_qq);
+    $("exitMessage").textContent = EXIT_PROMPT_TEXT;
+    $("exitCloseQq").checked = closeQq;
     $("exitRemember").checked = false;
     $("exitModal").classList.remove("hidden");
   }
+
+  window.hbRequestExit = () => requestExit();
 
   async function finishExit(action) {
     const closeQq = $("exitCloseQq").checked;
@@ -2022,6 +2289,12 @@
         pushLine("浏览器预览模式：已模拟选择日志目录。");
         return { ok: true, log_dir: config.logging.dir, warnings: [] };
       },
+      async choose_qq_file() {
+        config.platform = config.platform || {};
+        config.platform.qq_path = "C:\\Program Files\\Tencent\\QQNT\\QQ.exe";
+        pushLine("浏览器预览模式：已模拟选择 QQ.exe。");
+        return { ok: true, path: config.platform.qq_path };
+      },
       async open_log_dir() {
         pushLine("浏览器预览模式：已模拟打开日志目录。");
         return { ok: true, log_dir: config.logging.dir || "./data" };
@@ -2045,7 +2318,8 @@
             days: plan.days || [],
             ranges,
             description,
-            stop_outside: plan.stop_outside !== false,
+            stop_manual: Boolean(plan.stop_manual),
+            run_when_closed: plan.run_when_closed !== false,
             active: null,
             next: previewSchedule().next,
           },
@@ -2239,12 +2513,11 @@
       },
       ui: {
         exit_prompt_enabled: true,
-        exit_prompt_text:
-          "退出 HongBao Hunter？\n\n最小化到托盘后程序仍会继续运行。",
         exit_default_action: "quit",
         exit_close_qq: false,
         clear_log_on_run: false,
         repo_url: "https://github.com/wanwubujichenchen/HongBao-Hunter",
+        config_apply_mode: "next_run",
         layout:
           typeof localStorage !== "undefined" &&
           localStorage.getItem("hb-layout") === "plus"
@@ -2258,7 +2531,8 @@
         enabled: false,
         days: [1, 2, 3, 4, 5, 6, 7],
         ranges: ["12:00-13:00", "19:30-21:00"],
-        stop_outside: true,
+        stop_manual: false,
+        run_when_closed: true,
       },
       startup: {
         enabled: false,

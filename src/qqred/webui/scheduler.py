@@ -50,6 +50,8 @@ class RunScheduler(threading.Thread):
         self._last_attempt = 0.0
         self._retry_delay = 30.0
         self._last_notice: str | None = None
+        # next_run 模式下冻结当前已生效的计划，窗口结束后再采用新配置。
+        self._committed_plan: SchedulePlan | None = None
 
     # ---------- 生命周期 ----------
     def stop(self) -> None:
@@ -96,28 +98,43 @@ class RunScheduler(threading.Thread):
         moment = now or datetime.now()
         config = self.api.config_snapshot()
         schedule = config.schedule
-        plan: SchedulePlan | None = None
+        fresh_plan: SchedulePlan | None = None
         if schedule.ranges:
             try:
-                plan = SchedulePlan(schedule.days, schedule.ranges)
+                fresh_plan = SchedulePlan(schedule.days, schedule.ranges)
             except ValueError:
-                plan = None
+                fresh_plan = None
+
+        mode = getattr(config.ui, "config_apply_mode", "next_run")
+        plan = fresh_plan
+        if mode == "next_run" and schedule.enabled and self._committed_plan is not None:
+            # 当前已生效的计划仍有窗口时，先沿用旧计划；窗口结束后再采用新配置。
+            if self._committed_plan.active_window(moment) is not None:
+                plan = self._committed_plan
+        self._committed_plan = plan
 
         active = plan.active_window(moment) if plan else None
         upcoming = plan.next_window(moment) if plan else None
         running = bool(self.api.runner_running())
 
         if not schedule.enabled or plan is None or plan.empty:
-            if self._auto_started:
-                if running:
-                    self.api.scheduler_stop_run()
-                    self._log_event("schedule_disabled_stop")
-                    self.api.scheduler_report("[定时] 定时已关闭，已停止计划内的运行。")
+            should_stop = running and (
+                schedule.stop_manual
+                or (mode == "immediate" and self._auto_started)
+            )
+            if should_stop:
+                self.api.scheduler_stop_run()
+                self._log_event("schedule_disabled_stop", reason="no_active_plan")
+                self.api.scheduler_report("[定时] 当前计划不再生效，已停止运行。")
                 self._auto_started = False
-                self._attempted = False
-                self._manual_seen = False
+            elif self._auto_started and not running:
+                self._auto_started = False
+            self._window_key = None
+            self._attempted = False
+            self._manual_seen = False
+            self._last_notice = None
             reason = (
-                "定时未启用"
+                "定时计划未启用"
                 if not schedule.enabled
                 else "未配置有效的时间段（周一至周日至少一天 + 至少一个区间）"
             )
@@ -126,7 +143,11 @@ class RunScheduler(threading.Thread):
         if active is None:
             if self._auto_started and not running:
                 self._auto_started = False
-            if self._auto_started and schedule.stop_outside and running:
+            should_stop = running and (
+                schedule.stop_manual
+                or (mode == "immediate" and self._auto_started)
+            )
+            if should_stop:
                 self.api.scheduler_stop_run()
                 previous_window = self.snapshot().get("window") or {}
                 self._log_event(
@@ -134,9 +155,10 @@ class RunScheduler(threading.Thread):
                     range=previous_window.get("range"),
                     start=previous_window.get("start"),
                     end=previous_window.get("end"),
+                    reason="window_ended",
                 )
                 self.api.scheduler_report(
-                    f"[定时] 时间段结束，已停止计划内的运行；下次："
+                    f"[定时] 时间段结束，已停止仍在运行的运行；下次："
                     f"{_next_text(upcoming)}"
                 )
                 self._auto_started = False

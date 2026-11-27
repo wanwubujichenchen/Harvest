@@ -57,15 +57,12 @@ privacy:
   store_message_text: false
 ui:
   exit_prompt_enabled: true
-  exit_prompt_text: '退出 HongBao Hunter？
-
-
-    最小化到托盘后程序仍会继续运行。'
   exit_default_action: quit
-  exit_close_qq: true
-  clear_log_on_run: true
+  exit_close_qq: false
+  clear_log_on_run: false
   repo_url: https://github.com/wanwubujichenchen/HongBao-Hunter
   layout: plus
+  config_apply_mode: next_run
 logging:
   dir: ''
 schedule:
@@ -80,7 +77,8 @@ schedule:
   - 7
   ranges:
   - 22:40-22:41
-  stop_outside: true
+  stop_manual: false
+  run_when_closed: true
 startup:
   enabled: false
   launch_qq: true

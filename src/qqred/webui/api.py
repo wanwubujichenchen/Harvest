@@ -161,6 +161,7 @@ class DesktopApi:
             scheduler = RunScheduler(self)
             self._scheduler = scheduler
         scheduler.start()
+        self._sync_task_in_background()
         if self.config_snapshot().schedule.enabled:
             self._push_line("[定时] 调度线程已启动，等待计划时间段。")
 
@@ -299,9 +300,13 @@ class DesktopApi:
             config = self.config_snapshot()
             exists = windows_tasks.schedule_task_exists()
             self._task_registered = exists
-            if config.schedule.enabled and config.schedule.ranges and config.schedule.days:
-                if not exists:
-                    return
+            should_register = bool(
+                config.schedule.enabled
+                and config.schedule.run_when_closed
+                and config.schedule.ranges
+                and config.schedule.days
+            )
+            if should_register:
                 result = windows_tasks.register_schedule_task(
                     config.schedule.days, config.schedule.ranges
                 )
@@ -365,7 +370,8 @@ class DesktopApi:
                 "days": schedule.days,
                 "ranges": schedule.ranges,
                 "description": plan.describe() if plan else "未设置",
-                "stop_outside": schedule.stop_outside,
+                "stop_manual": schedule.stop_manual,
+                "run_when_closed": schedule.run_when_closed,
                 "active": window_payload(active),
                 "next": window_payload(upcoming),
             },
@@ -644,6 +650,31 @@ class DesktopApi:
             "log_error": error,
             "repo_url": config.ui.repo_url,
         }
+
+    def choose_qq_file(self) -> dict[str, Any]:
+        """打开文件选择器选取 QQ.exe，并立即保存到配置。"""
+        window = self._window
+        if window is None:
+            return {"ok": False, "error": "窗口尚未就绪，无法打开文件选择器。"}
+        try:
+            import webview
+
+            dialog = getattr(webview, "FileDialog", None)
+            open_dialog = dialog.OPEN if dialog is not None else webview.OPEN_DIALOG
+            selected = window.create_file_dialog(
+                open_dialog,
+                allow_multiple=False,
+                file_types=("QQ 程序 (*.exe)",),
+            )
+        except Exception as exc:
+            return {"ok": False, "error": f"打开文件选择器失败: {exc}"}
+        if not selected:
+            return {"ok": False, "cancelled": True, "error": "已取消选择。"}
+        path = selected[0] if isinstance(selected, (list, tuple)) else selected
+        result = self.save_qq_path(str(path))
+        if not result.get("ok"):
+            return result
+        return {"ok": True, "path": str(path)}
 
     def choose_log_dir(self) -> dict[str, Any]:
         window = self._window

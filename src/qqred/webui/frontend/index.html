@@ -153,32 +153,37 @@
 
     <section id="panel-config" class="panel">
       <form id="configForm" class="config-form ef-form" autocomplete="off">
-        <fieldset class="card">
-          <legend><span class="legend-en">CONNECTION</span>会话</legend>
+        <fieldset class="card" id="scheduleCard">
+          <legend><span class="legend-en">SCHEDULE</span>定时计划</legend>
           <div class="form-grid">
-            <div class="form-row span2">
-              <label for="qqPath">QQ 程序路径</label>
-              <div class="input-row">
-                <input id="qqPath" type="text" placeholder="留空自动检测，例如 C:\Program Files\Tencent\QQNT\QQ.exe">
-                <button id="detectQqBtn" class="ef-btn small" type="button">自动检测</button>
+            <label class="check span2"><input id="scheduleEnabled" type="checkbox"> 启用定时计划</label>
+            <div id="scheduleBody" class="schedule-body span2">
+              <div class="form-grid">
+                <div class="form-row span2">
+                  <span class="field-label">重复日</span>
+                  <div class="check-row" id="scheduleDays">
+                    <label class="check"><input id="day1" type="checkbox"> 周一</label>
+                    <label class="check"><input id="day2" type="checkbox"> 周二</label>
+                    <label class="check"><input id="day3" type="checkbox"> 周三</label>
+                    <label class="check"><input id="day4" type="checkbox"> 周四</label>
+                    <label class="check"><input id="day5" type="checkbox"> 周五</label>
+                    <label class="check"><input id="day6" type="checkbox"> 周六</label>
+                    <label class="check"><input id="day7" type="checkbox"> 周日</label>
+                  </div>
+                </div>
+                <div class="form-row span2">
+                  <span class="field-label">时间段列表</span>
+                  <div id="scheduleRangeList" class="range-list"></div>
+                  <div class="range-list-actions">
+                    <button id="addScheduleRangeBtn" class="ef-btn small" type="button">+ 添加时间段</button>
+                  </div>
+                </div>
+                <label class="check span2"><input id="scheduleStopManual" type="checkbox"> 时间段结束后强制停止手动启动的运行</label>
+                <label class="check span2"><input id="scheduleRunWhenClosed" type="checkbox"> 允许程序退出后自启动执行定时计划</label>
+                <small id="scheduleTaskHint" class="hint">任务计划状态读取中…</small>
               </div>
-              <small id="qqEnvHint" class="hint">启动前会检查 QQ 是否带辅助功能参数运行。</small>
+              <div class="section-mask" aria-hidden="true"><span>启用定时计划后可编辑</span></div>
             </div>
-            <div class="form-row span2">
-              <div class="row-between">
-                <span class="field-label">检测到的群窗口</span>
-                <button id="refreshGroupsBtn" class="ef-btn small" type="button">重新检测</button>
-              </div>
-              <ul id="groupWindowList" class="group-list">
-                <li class="group-empty">尚未检测。请在 QQ 中把目标群拖出为独立聊天窗口。</li>
-              </ul>
-              <small id="groupHint" class="hint">
-                系统会自动识别这些独立窗口并逐群扫描；关闭窗口会自动移除，无需填写群号或群名。
-              </small>
-            </div>
-            <label>我的昵称
-              <input id="selfName" type="text" placeholder="当前 QQ 昵称，用于跳过自己发的红包">
-            </label>
           </div>
         </fieldset>
 
@@ -190,16 +195,22 @@
               <div class="check-row">
                 <label class="check"><input id="typeNormal" type="checkbox"> 普通红包</label>
                 <label class="check"><input id="typeLucky" type="checkbox"> 拼手气红包</label>
-                <span class="hint">语音 / 专属 / 口令始终过滤</span>
+                <label class="check"><input id="skipSelf" type="checkbox"> 跳过自己发的红包</label>
               </div>
             </div>
-            <label class="check span2"><input id="skipSelf" type="checkbox"> 跳过自己发的红包</label>
-            <label>领取冷却（秒）<input id="cooldown" type="number" min="1" max="3600" step="1"></label>
-            <label>每小时上限<input id="maxHour" type="number" min="0" max="10000" step="1"><small class="hint">0 表示不限</small></label>
-            <label>每日上限<input id="maxDay" type="number" min="0" max="10000" step="1"><small class="hint">0 表示不限</small></label>
-            <label>静默时段
-              <input id="quietHours" type="text" placeholder="例如 23:30-07:30；多个用逗号分隔">
-            </label>
+            <label>领取冷却（秒）<input id="cooldown" type="number" min="1" max="3600" step="1"><small id="cooldownError" class="field-error" aria-live="polite"></small></label>
+            <label>每小时上限（次）<input id="maxHour" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxHourError" class="field-error" aria-live="polite"></small></label>
+            <label>每日上限（次）<input id="maxDay" type="number" min="1" max="10000" step="1" placeholder="无上限"><small id="maxDayError" class="field-error" aria-live="polite"></small></label>
+            <div class="form-row">
+              <span class="field-label">静默时段</span>
+              <div class="time-range">
+                <label class="time-field"><span>开始</span><input id="quietStart" type="time" step="60"></label>
+                <span class="range-arrow">→</span>
+                <label class="time-field"><span>结束</span><span class="time-input-wrap"><input id="quietEnd" type="time" step="60"><span id="quietCrossBadge" class="cross-day-badge hidden">+1</span></span></label>
+                <button id="clearQuietBtn" class="ef-btn small" type="button">清除</button>
+              </div>
+              <small id="quietHoursError" class="field-error" aria-live="polite"></small>
+            </div>
           </div>
         </fieldset>
 
@@ -221,24 +232,6 @@
           </div>
         </fieldset>
 
-        <fieldset class="card">
-          <legend><span class="legend-en">INTERFACE</span>界面与退出</legend>
-          <div class="form-grid">
-            <label class="check span2"><input id="clearLogOnRun" type="checkbox"> 每次开始运行时自动清空控制台</label>
-            <label class="check span2"><input id="exitPromptEnabled" type="checkbox"> 显示退出确认弹窗</label>
-            <label class="check span2"><input id="exitCloseQqDefault" type="checkbox"> 退出时默认同时关闭 QQ</label>
-            <label>不再提醒时的默认动作
-              <select id="exitDefaultAction">
-                <option value="quit">退出程序</option>
-                <option value="tray">最小化到托盘</option>
-              </select>
-            </label>
-            <label class="span2">退出弹窗文案
-              <textarea id="exitPromptText" rows="3"></textarea>
-            </label>
-          </div>
-        </fieldset>
-
         <div class="form-actions">
           <span id="configStatus" class="hint">配置修改后自动保存</span>
         </div>
@@ -248,38 +241,44 @@
     <section id="panel-settings" class="panel">
       <form id="settingsForm" class="config-form ef-form" autocomplete="off">
         <fieldset class="card">
-          <legend><span class="legend-en">SCHEDULE</span>定时运行</legend>
+          <legend><span class="legend-en">CONNECTION</span>会话</legend>
           <div class="form-grid">
-            <label class="check span2"><input id="scheduleEnabled" type="checkbox"> 启用定时运行</label>
             <div class="form-row span2">
-              <span class="field-label">重复日</span>
-              <div class="check-row" id="scheduleDays">
-                <label class="check"><input id="day1" type="checkbox"> 周一</label>
-                <label class="check"><input id="day2" type="checkbox"> 周二</label>
-                <label class="check"><input id="day3" type="checkbox"> 周三</label>
-                <label class="check"><input id="day4" type="checkbox"> 周四</label>
-                <label class="check"><input id="day5" type="checkbox"> 周五</label>
-                <label class="check"><input id="day6" type="checkbox"> 周六</label>
-                <label class="check"><input id="day7" type="checkbox"> 周日</label>
-              </div>
-            </div>
-            <label class="span2">时间段（每行一个，可跨天）
-              <textarea id="scheduleRanges" rows="3" placeholder="12:00-13:00&#10;19:30-21:00"></textarea>
-              <small class="hint">格式 HH:MM-HH:MM；跨天示例 23:30-07:30，区间按开始日归属。</small>
-            </label>
-            <label class="check span2"><input id="scheduleStopOutside" type="checkbox"> 时间段结束后停止由定时启动的运行</label>
-            <div class="form-row span2">
-              <div class="row-between">
-                <span class="field-label">Windows 任务计划</span>
-                <span class="hint">应用退出后，由任务计划在区间开始时静默拉起</span>
-              </div>
+              <label for="qqPath">QQ 程序路径</label>
               <div class="input-row">
-                <button id="registerTaskBtn" class="ef-btn small" type="button">注册/更新任务计划</button>
-                <button id="removeTaskBtn" class="ef-btn small" type="button">移除任务计划</button>
-                <button id="refreshScheduleBtn" class="ef-btn small" type="button">刷新状态</button>
+                <input id="qqPath" class="path-picker" type="text" readonly placeholder="点击选择 QQ.exe">
+                <button id="detectQqBtn" class="ef-btn small" type="button">自动检测</button>
               </div>
-              <small id="scheduleStatusText" class="hint">定时未启用</small>
+              <small id="qqEnvHint" class="hint">示例：C:\Program Files\Tencent\QQNT\QQ.exe</small>
             </div>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend><span class="legend-en">INTERFACE</span>界面与退出</legend>
+          <div class="form-grid">
+            <label class="check span2"><input id="clearLogOnRun" type="checkbox"> 每次开始运行时自动清空控制台</label>
+            <label class="check span2"><input id="exitPromptEnabled" type="checkbox"> 显示关闭退出弹窗</label>
+            <label class="check span2"><input id="exitCloseQqDefault" type="checkbox"> 关闭时同时关闭 QQ</label>
+            <label>默认关闭动作
+              <select id="exitDefaultAction">
+                <option value="quit">退出程序</option>
+                <option value="tray">最小化到托盘</option>
+              </select>
+            </label>
+          </div>
+        </fieldset>
+
+        <fieldset class="card">
+          <legend><span class="legend-en">CONFIG</span>配置</legend>
+          <div class="form-grid">
+            <label>配置生效时机
+              <select id="configApplyMode">
+                <option value="next_run">下次运行生效</option>
+                <option value="immediate">实时生效</option>
+              </select>
+              <small class="hint">选择实时生效时，若新添加、修改、删除的时间段覆盖到了当前时刻，系统立即切换运行状态。</small>
+            </label>
           </div>
         </fieldset>
 
@@ -332,7 +331,7 @@
             <div class="form-row span2">
               <div class="input-row">
                 <button id="quitAppBtn" class="ef-btn small" type="button">退出程序…</button>
-                <span class="hint">关闭窗口只会隐藏到托盘；退出程序会按你的确认设置执行。</span>
+                <span class="hint">关闭窗口会按“界面与退出”中的设置处理。</span>
               </div>
             </div>
           </div>

@@ -172,23 +172,55 @@ class SchedulerTest(unittest.TestCase):
         self.assertIn("schedule_window_entered", names)
         self.assertIn("schedule_run_started", names)
 
-    def test_stops_at_window_end(self) -> None:
+    def test_keeps_running_by_default_after_window_end(self) -> None:
         api = FakeApi(scheduled_config())
-        scheduler = RunScheduler(api)
-        scheduler.tick(self.monday)
-        snapshot = scheduler.tick(self.after)
-        self.assertEqual(api.stop_calls, 1)
-        self.assertEqual(snapshot["state"], "waiting")
-        self.assertIsNotNone(snapshot["next"])
-
-    def test_keeps_running_when_stop_outside_disabled(self) -> None:
-        api = FakeApi(scheduled_config(stop_outside=False))
         scheduler = RunScheduler(api)
         scheduler.tick(self.monday)
         snapshot = scheduler.tick(self.after)
         self.assertEqual(api.stop_calls, 0)
         self.assertTrue(api.running)
-        self.assertTrue(snapshot["auto_started"])
+        self.assertEqual(snapshot["state"], "waiting")
+        self.assertIsNotNone(snapshot["next"])
+
+    def test_stop_manual_stops_run_at_window_end(self) -> None:
+        api = FakeApi(scheduled_config(stop_manual=True))
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        snapshot = scheduler.tick(self.after)
+        self.assertEqual(api.stop_calls, 1)
+        self.assertFalse(api.running)
+        self.assertEqual(snapshot["state"], "waiting")
+
+    def test_next_run_keeps_committed_plan_until_window_end(self) -> None:
+        api = FakeApi(scheduled_config())
+        scheduler = RunScheduler(api)
+        first = scheduler.tick(self.monday)
+        self.assertEqual(first["window"]["range"], "12:00-13:00")
+        api.config.schedule.ranges = ["12:00-14:00"]
+        frozen = scheduler.tick(datetime(2026, 11, 23, 12, 31))
+        self.assertEqual(frozen["window"]["range"], "12:00-13:00")
+        adopted = scheduler.tick(datetime(2026, 11, 23, 13, 30))
+        self.assertEqual(adopted["window"]["range"], "12:00-14:00")
+
+    def test_immediate_applies_new_plan_to_current_window(self) -> None:
+        api = FakeApi(scheduled_config())
+        api.config.ui.config_apply_mode = "immediate"
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        api.config.schedule.ranges = ["12:00-14:00"]
+        snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 31))
+        self.assertEqual(snapshot["window"]["range"], "12:00-14:00")
+
+    def test_immediate_stops_auto_run_when_current_window_removed(self) -> None:
+        api = FakeApi(scheduled_config())
+        api.config.ui.config_apply_mode = "immediate"
+        scheduler = RunScheduler(api)
+        scheduler.tick(self.monday)
+        api.config.schedule.ranges = ["14:00-15:00"]
+        snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 31))
+        self.assertEqual(api.stop_calls, 1)
+        self.assertFalse(api.running)
+        self.assertEqual(snapshot["state"], "waiting")
 
     def test_does_not_stop_manual_run(self) -> None:
         api = FakeApi(scheduled_config())
@@ -242,13 +274,13 @@ class SchedulerTest(unittest.TestCase):
         messages = [line for line in api.lines if "启动失败" in line]
         self.assertEqual(len(messages), 1)
 
-    def test_disabled_stops_scheduled_run(self) -> None:
+    def test_disabled_keeps_run_by_default(self) -> None:
         api = FakeApi(scheduled_config())
         scheduler = RunScheduler(api)
         scheduler.tick(self.monday)
         api.config.schedule.enabled = False
         snapshot = scheduler.tick(datetime(2026, 11, 23, 12, 31))
-        self.assertEqual(api.stop_calls, 1)
+        self.assertEqual(api.stop_calls, 0)
         self.assertEqual(snapshot["state"], "disabled")
 
     def test_invalid_plan_is_disabled(self) -> None:

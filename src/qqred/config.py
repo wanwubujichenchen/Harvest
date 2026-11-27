@@ -56,7 +56,7 @@ class SessionConfig(BaseModel):
 
 class PolicyConfig(BaseModel):
     allowed_types: list[CardType] = Field(default_factory=lambda: [CardType.NORMAL])
-    skip_self: bool = True
+    skip_self: bool = False
     cooldown_seconds: int = 3
     max_actions_per_hour: int = 0  # 0 表示不限制，仅保留冷却
     max_actions_per_day: int = 0   # 0 表示不限制
@@ -212,15 +212,13 @@ class PrivacyConfig(BaseModel):
 
 class UiConfig(BaseModel):
     exit_prompt_enabled: bool = True
-    exit_prompt_text: str = (
-        "退出 HongBao Hunter？\n\n"
-        "最小化到托盘后程序仍会继续运行。"
-    )
     exit_default_action: Literal["tray", "quit"] = "quit"
     exit_close_qq: bool = False
     clear_log_on_run: bool = False
     repo_url: str = "https://github.com/wanwubujichenchen/HongBao-Hunter"
     layout: Literal["standard", "plus"] = "standard"
+    # 配置生效时机：immediate 立即应用到调度；next_run 当前运行结束后再采用新计划。
+    config_apply_mode: Literal["immediate", "next_run"] = "next_run"
 
     @field_validator("repo_url")
     @classmethod
@@ -238,12 +236,17 @@ class LoggingConfig(BaseModel):
 
 
 class ScheduleConfig(BaseModel):
-    """定时运行：周 1-7 + 多个时间段；跨天区间按开始日归属。"""
+    """定时计划：周 1-7 + 多个时间段；跨天区间按开始日归属。"""
 
     enabled: bool = False
     days: list[int] = Field(default_factory=lambda: [1, 2, 3, 4, 5, 6, 7])
     ranges: list[str] = Field(default_factory=list)
-    stop_outside: bool = True
+    # 旧字段，保留以兼容历史配置；调度器不再据此自动停止运行。
+    stop_outside: bool = False
+    # 时间段结束后强制停止仍在运行的运行（包括手动启动的）。
+    stop_manual: bool = False
+    # 允许程序退出后由 Windows 任务计划在时间段开始时拉起。
+    run_when_closed: bool = True
 
     @field_validator("days")
     @classmethod
