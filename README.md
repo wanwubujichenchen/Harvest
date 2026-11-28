@@ -26,7 +26,7 @@ Windows 桌面端的 QQ 群红包自动领取工具。通过 UI Automation 识�
 
 ### 方式一：便携版（推荐）
 
-1. 在 [Releases](https://github.com/wanwubujichenchen/Harvest/releases/latest) 下载 `Harvest.exe`。
+1. 在 [Releases](https://github.com/wanwubujichenchen/Harvest/releases/latest) 下载 `Harvest-v1.0.0.exe`（附件名带版本号，重命名为 `Harvest.exe` 也能正常使用）。
 2. 新建一个空文件夹（例如 `D:\Harvest`），把 exe 放进去再双击运行。程序会在该目录生成 `config.yaml` 与 `data\`，放在独立文件夹里便于备份、迁移或整体删除。
 3. 按首次运行向导检查 QQ 路径、WebView2 与数据目录；若 QQ 未运行，程序会自动带辅助功能参数启动它。
 
