@@ -235,6 +235,7 @@
       $("exitPromptEnabled").checked = ui.exit_prompt_enabled !== false;
       $("qqRestartPromptEnabled").checked =
         ui.qq_restart_prompt_enabled !== false;
+      $("qqLaunchShortcut").checked = Boolean(ui.qq_launch_shortcut);
       $("exitCloseQqDefault").checked = Boolean(ui.exit_close_qq);
       $("exitDefaultAction").value = ui.exit_default_action || "quit";
       $("configApplyMode").value =
@@ -314,6 +315,7 @@
     config.ui = config.ui || {};
     config.ui.exit_prompt_enabled = $("exitPromptEnabled").checked;
     config.ui.qq_restart_prompt_enabled = $("qqRestartPromptEnabled").checked;
+    config.ui.qq_launch_shortcut = $("qqLaunchShortcut").checked;
     config.ui.exit_close_qq = $("exitCloseQqDefault").checked;
     config.ui.exit_default_action = $("exitDefaultAction").value;
     config.ui.config_apply_mode =
@@ -3060,6 +3062,30 @@
     $("configForm").addEventListener("change", scheduleConfigSave);
     $("settingsForm").addEventListener("input", scheduleConfigSave);
     $("settingsForm").addEventListener("change", scheduleConfigSave);
+    $("qqLaunchShortcut").addEventListener("change", async () => {
+      const box = $("qqLaunchShortcut");
+      const enabled = box.checked;
+      box.disabled = true;
+      try {
+        const result = await api().set_qq_launch_shortcut(enabled);
+        if (!result || !result.ok) {
+          box.checked = !enabled;
+          toast((result && result.error) || "快捷方式操作失败", true);
+          return;
+        }
+        toast(
+          enabled
+            ? "已创建“QQ（收成者）”快捷方式"
+            : "已删除“QQ（收成者）”快捷方式",
+        );
+      } catch (error) {
+        box.checked = !enabled;
+        toast(`快捷方式操作失败：${error}`, true);
+      } finally {
+        box.disabled = false;
+        scheduleConfigSave();
+      }
+    });
 
     $("scheduleEnabled").addEventListener("change", updateScheduleMask);
     $("scheduleRangeList").addEventListener("input", handleScheduleRangeInput);
@@ -3285,11 +3311,10 @@
         if (promptEnabled) {
           const answer = await showConfirm({
             title: "需要重启 QQ",
-            message:
-              "本次任务需要重启 QQ，是否立即重启？\n\n重启后 QQ 会带 --force-renderer-accessibility 参数运行，期间任务保持“启动中”。",
+            message: "本次任务需要重启 QQ，是否立即重启？",
             okText: "立即重启",
             cancelText: "取消",
-            checkboxLabel: "下次不再提示",
+            checkboxLabel: "下次不再询问",
           });
           if (!answer.ok) return false;
           remember = answer.checked;
@@ -3755,6 +3780,10 @@
         runtime.running = false;
         pushLine("浏览器预览模式：已停止。");
         return { ok: true };
+      },
+      async set_qq_launch_shortcut(enabled) {
+        pushLine(`浏览器预览模式：模拟${enabled ? "创建" : "删除"} QQ 快捷方式。`);
+        return { ok: true, enabled: Boolean(enabled) };
       },
       async resolve_approval() {
         runtime.pending = null;

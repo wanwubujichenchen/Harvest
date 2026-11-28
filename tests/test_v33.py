@@ -69,6 +69,7 @@ class LogPathTest(unittest.TestCase):
 
     def test_qq_restart_prompt_default(self) -> None:
         self.assertTrue(UiConfig().qq_restart_prompt_enabled)
+        self.assertFalse(UiConfig().qq_launch_shortcut)
         config = Config(
             session=SessionConfig(window_mode="independent_windows"),
             ui=UiConfig(qq_restart_prompt_enabled=False),

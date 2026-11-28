@@ -23,6 +23,7 @@ from qqred import __version__
 from qqred.adapters import windows_tasks
 from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.jsonl_log import JsonlLogger
+from qqred.adapters.qq_shortcut import update_launch_shortcut
 from qqred.adapters.uia_windows import detect_group_windows
 from qqred.app.qq import (
     environment_status as qq_environment_status,
@@ -520,6 +521,18 @@ class DesktopApi:
         if not ok:
             return {"ok": False, "error": "QQ 重启失败，请手动启动后重试。"}
         return {"ok": True, "message": "QQ 已带辅助功能参数重启。"}
+
+    def set_qq_launch_shortcut(self, enabled: bool = True) -> dict[str, Any]:
+        """创建或删除桌面上的“QQ（收成者）”快捷方式。"""
+        path = ""
+        if enabled:
+            path = find_qq_path(self.config.platform.qq_path)
+            if not path:
+                return {
+                    "ok": False,
+                    "error": "未找到 QQ 程序，请先在设置中配置 QQ.exe 路径。",
+                }
+        return update_launch_shortcut(path, bool(enabled))
 
     def start_run(self, payload: dict[str, Any]) -> dict[str, Any]:
         if self._quitting:

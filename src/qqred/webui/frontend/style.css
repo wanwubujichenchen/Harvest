@@ -1282,7 +1282,8 @@ legend {
 }
 
 .form-row.span2,
-.form-grid > label.span2 {
+.form-grid > label.span2,
+.form-grid > .hint.span2 {
   grid-column: span 2;
 }
 
@@ -1772,6 +1773,25 @@ label.check.span2 {
   display: flex;
 }
 
+/* 确认弹窗底部：复选框与按钮同一行，垂直居中，复选框在左、按钮在右。 */
+.confirm-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px 16px;
+  margin-top: 14px;
+}
+
+.confirm-footer .check {
+  margin: 0;
+}
+
+.confirm-footer .modal-actions {
+  margin-top: 0;
+  margin-left: auto;
+}
+
 .approval-meta {
   display: grid;
   grid-template-columns: 64px 1fr;
@@ -2029,6 +2049,7 @@ label.check.span2 {
 
   .form-row.span2,
   .form-grid > label.span2,
+  .form-grid > .hint.span2,
   label.check.span2 {
     grid-column: span 1;
   }

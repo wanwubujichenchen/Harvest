@@ -271,6 +271,8 @@
               <small id="qqEnvHint" class="hint">示例：C:\Program Files\Tencent\QQNT\QQ.exe</small>
             </div>
             <label class="check span2"><input id="qqRestartPromptEnabled" type="checkbox"> 需要重启 QQ 时先询问（关闭后自动重启）</label>
+            <label class="check span2"><input id="qqLaunchShortcut" type="checkbox"> 创建“QQ（收成者）”快捷方式（启动时带辅助功能参数）</label>
+            <small class="hint span2 qq-shortcut-hint">勾选后桌面会生成专用快捷方式；用它启动 QQ 后再启动 Harvest，可直接运行，无需重启 QQ。</small>
           </div>
         </fieldset>
 
@@ -390,13 +392,15 @@
     <div class="modal-card">
       <h2 id="confirmTitle">提示</h2>
       <p id="confirmMessage" class="modal-message"></p>
-      <label id="confirmCheckRow" class="check hidden">
-        <input id="confirmCheck" type="checkbox">
-        <span id="confirmCheckLabel">以后不再提醒</span>
-      </label>
-      <div class="modal-actions">
-        <button id="confirmCancel" class="ef-btn" type="button">取消</button>
-        <button id="confirmOk" class="ef-btn go" type="button">确定</button>
+      <div class="confirm-footer">
+        <label id="confirmCheckRow" class="check hidden">
+          <input id="confirmCheck" type="checkbox">
+          <span id="confirmCheckLabel">以后不再提醒</span>
+        </label>
+        <div class="modal-actions">
+          <button id="confirmCancel" class="ef-btn" type="button">取消</button>
+          <button id="confirmOk" class="ef-btn go" type="button">确定</button>
+        </div>
       </div>
     </div>
   </div>

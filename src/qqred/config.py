@@ -216,6 +216,8 @@ class UiConfig(BaseModel):
     exit_close_qq: bool = False
     # QQ 未带辅助功能参数时，开始任务前是否先询问再重启 QQ；关闭后自动重启。
     qq_restart_prompt_enabled: bool = True
+    # 是否创建桌面“QQ（收成者）”快捷方式，让 QQ 从快捷方式启动时自带辅助功能参数。
+    qq_launch_shortcut: bool = False
     clear_log_on_run: bool = False
     repo_url: str = "https://github.com/wanwubujichenchen/Harvest"
     layout: Literal["standard", "plus"] = "standard"

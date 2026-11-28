@@ -9,11 +9,12 @@ from pathlib import Path
 
 import psutil
 
+from qqred.adapters.qq_shortcut import find_qq_target_from_shortcuts
+
 QQ_PROCESS = "QQ.exe"
 ACCESSIBILITY_FLAG = "--force-renderer-accessibility"
 
 COMMON_PATHS = (
-    r"C:\Program Files\Tencent\QQNT\QQ.exe",
     r"C:\Program Files\Tencent\QQNT\QQ.exe",
     r"C:\Program Files (x86)\Tencent\QQNT\QQ.exe",
     r"C:\Program Files\Tencent\QQ\Bin\QQ.exe",
@@ -64,7 +65,7 @@ def find_qq_path(configured: str | None = None) -> str | None:
     for candidate in COMMON_PATHS:
         if Path(candidate).is_file():
             return candidate
-    return None
+    return find_qq_target_from_shortcuts()
 
 
 def launch_qq(path: str) -> bool:
