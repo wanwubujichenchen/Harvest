@@ -349,7 +349,7 @@ stateDiagram-v2
 ```yaml
 # QQ 进程与窗口设置
 qq:
-  exe_path: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"                     # QQ 主程序路径
+  exe_path: "C:\\Program Files\\Tencent\\QQNT\\QQ.exe"  # QQ 主程序路径
   launch_flag: "--force-renderer-accessibility"  # 开启可访问性树的启动参数
   window_title: "目标群名称"                      # 独立聊天窗口标题
   window_class: "Chrome_WidgetWin_1"             # QQ NT 顶层窗口类名

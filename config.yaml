@@ -3,12 +3,12 @@ app:
   mode: automatic
   start_paused: false
   data_dir: data
-  onboarded: true
+  onboarded: false
 platform:
   adapter: windows_uia
   process_name: QQ.exe
   window_class: Chrome_WidgetWin_1
-  qq_path: C:\Program Files\Tencent\QQNT\QQ.exe
+  qq_path: ''
   expected_launcher_version: 9.9.33.51802
   expected_app_version: 9.9.37-54395
   require_accessibility_flag: true
@@ -18,7 +18,6 @@ session:
   window_mode: independent_windows
   target_chat: null
   account_scope: primary
-  self_name: 示例用户
 policy:
   allowed_types:
   - normal
