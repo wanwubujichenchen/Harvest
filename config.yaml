@@ -56,6 +56,7 @@ privacy:
   store_message_text: false
 ui:
   exit_prompt_enabled: true
+  qq_restart_prompt_enabled: true
   exit_default_action: quit
   exit_close_qq: false
   clear_log_on_run: false

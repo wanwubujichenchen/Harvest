@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "money-cliker"
-version = "3.4.8"
+version = "1.0.0"
 description = "Harvest 收成者：QQ 群红包自动领取（Windows WebView2 桌面壳）"
 requires-python = ">=3.11"
 dependencies = [

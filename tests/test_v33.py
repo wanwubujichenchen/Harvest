@@ -67,6 +67,14 @@ class LogPathTest(unittest.TestCase):
             UiConfig(repo_url="github.com/foo/bar")
         self.assertEqual(UiConfig(repo_url=" https://example.com/x ").repo_url, "https://example.com/x")
 
+    def test_qq_restart_prompt_default(self) -> None:
+        self.assertTrue(UiConfig().qq_restart_prompt_enabled)
+        config = Config(
+            session=SessionConfig(window_mode="independent_windows"),
+            ui=UiConfig(qq_restart_prompt_enabled=False),
+        )
+        self.assertFalse(config.ui.qq_restart_prompt_enabled)
+
 
 class PathsApiTest(unittest.TestCase):
     def setUp(self) -> None:

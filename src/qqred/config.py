@@ -214,6 +214,8 @@ class UiConfig(BaseModel):
     exit_prompt_enabled: bool = True
     exit_default_action: Literal["tray", "quit"] = "quit"
     exit_close_qq: bool = False
+    # QQ 未带辅助功能参数时，开始任务前是否先询问再重启 QQ；关闭后自动重启。
+    qq_restart_prompt_enabled: bool = True
     clear_log_on_run: bool = False
     repo_url: str = "https://github.com/wanwubujichenchen/Harvest"
     layout: Literal["standard", "plus"] = "standard"

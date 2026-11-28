@@ -53,6 +53,7 @@
     migrationCancelPending: false,
     migrationPollTimer: null,
     layoutRestartTimer: null,
+    starting: false,
     plusRunning: false,
     plusHover: false,
     plusAnimating: false,
@@ -121,10 +122,32 @@
   const PACMAN_ACTION_SHIFT_CELLS = 2;
   // 吃豆人整体动作提前的像素格数：整轮跑动与咬合都按这段距离对应的时长前移。
   const PACMAN_START_LEAD_CELLS = 16;
-  // 每轮金币入场后停留的时间：每个金币的可视时长相应延长（毫秒）。
-  const PACMAN_COIN_HOLD_MS = 6000;
+  // 金币旋转：4 帧 × 110ms，一周 440ms。入场提前量取整周倍数，金币帧序列不变。
+  const PACMAN_SPIN_FRAME_MS = 110;
+  const PACMAN_SPIN_CYCLE_MS = PACMAN_SPIN_FRAME_MS * 4;
+  // 每轮金币入场后的基础停留，以及本轮提前的整周数（n = 周数 × 440ms）。
+  const PACMAN_COIN_HOLD_BASE_MS = 6000;
+  const PACMAN_ENTRY_ADVANCE_CYCLES = 8;
+  const PACMAN_COIN_HOLD_MS =
+    PACMAN_COIN_HOLD_BASE_MS - PACMAN_SPIN_CYCLE_MS * PACMAN_ENTRY_ADVANCE_CYCLES;
   // 吃豆人进入画面时的淡入时长，避免在左边界突然出现。
   const PACMAN_ENTRANCE_FADE_MS = 320;
+  // 大模式爆散使用更粗的像素块与稍长余韵；小模式继续沿用原有 6 粒子节奏。
+  const PACMAN_LARGE_PARTICLE_COUNT = 8;
+  const PACMAN_LARGE_PARTICLE_LIFE = 0.42;
+  // 旋转点阵提升为静态表，避免每枚金币每帧重复创建嵌套数组。
+  const PACMAN_COIN_FRAMES_SMALL = [
+    [3, 6, 7, 7, 7, 7, 6, 3],
+    [2, 4, 5, 5, 5, 5, 4, 2],
+    [1, 1, 2, 2, 2, 2, 1, 1],
+    [2, 4, 5, 5, 5, 5, 4, 2],
+  ];
+  const PACMAN_COIN_FRAMES_LARGE = [
+    [2, 5, 7, 8, 8, 7, 5, 2],
+    [2, 4, 6, 6, 6, 6, 4, 2],
+    [1, 1, 2, 2, 2, 2, 1, 1],
+    [2, 4, 6, 6, 6, 6, 4, 2],
+  ];
 
   document.addEventListener("DOMContentLoaded", () => {
     bindUi();
@@ -210,6 +233,8 @@
       const ui = config.ui || {};
       $("clearLogOnRun").checked = Boolean(ui.clear_log_on_run);
       $("exitPromptEnabled").checked = ui.exit_prompt_enabled !== false;
+      $("qqRestartPromptEnabled").checked =
+        ui.qq_restart_prompt_enabled !== false;
       $("exitCloseQqDefault").checked = Boolean(ui.exit_close_qq);
       $("exitDefaultAction").value = ui.exit_default_action || "quit";
       $("configApplyMode").value =
@@ -288,6 +313,7 @@
 
     config.ui = config.ui || {};
     config.ui.exit_prompt_enabled = $("exitPromptEnabled").checked;
+    config.ui.qq_restart_prompt_enabled = $("qqRestartPromptEnabled").checked;
     config.ui.exit_close_qq = $("exitCloseQqDefault").checked;
     config.ui.exit_default_action = $("exitDefaultAction").value;
     config.ui.config_apply_mode =
@@ -1785,9 +1811,9 @@
     renderPlusAction(snapshot);
     setPacmanRunning(running);
 
-    $("startBtn").disabled = running;
-    $("startBtn").textContent = running ? "运行中" : "开始";
-    $("stopBtn").disabled = !running;
+    // 启动过程中（例如重启 QQ）保持“启动中”，直到轮询确认运行状态。
+    if (running) state.starting = false;
+    renderStartButton(running);
 
     const pending = normalizeApproval(snapshot.pending_approval);
     state.pendingApproval = pending;
@@ -1796,6 +1822,20 @@
     } else if (!$("approvalModal").classList.contains("hidden")) {
       $("approvalModal").classList.add("hidden");
     }
+  }
+
+  function renderStartButton(running) {
+    const isRunning =
+      typeof running === "boolean"
+        ? running
+        : Boolean(state.lastSnapshot && state.lastSnapshot.running);
+    $("startBtn").disabled = isRunning || state.starting;
+    $("startBtn").textContent = isRunning
+      ? "运行中"
+      : state.starting
+        ? "启动中"
+        : "开始";
+    $("stopBtn").disabled = !isRunning;
   }
 
   function modeName(mode) {
@@ -2330,9 +2370,9 @@
     resizePacman();
     if (window.ResizeObserver) {
       new ResizeObserver(resizePacman).observe(canvas.parentElement);
-    } else {
-      window.addEventListener("resize", resizePacman);
     }
+    // ResizeObserver 不保证在窗口跨屏、仅 DPR 改变时触发，保留窗口级兜底。
+    window.addEventListener("resize", resizePacman);
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) {
         stopPacmanLoop();
@@ -2387,7 +2427,11 @@
       : 2;
     // 小吃豆人：金币最宽 14px、吃豆人直径 24px（约 58%）。大模式沿用同一比例
     // 放大吃豆人，保证最宽的金币也能完整落进嘴里。
-    const playerSize = large ? Math.max(96, (coinUnit * 8) / 0.58) : 24;
+    const playerCells = large
+      ? Math.max(Math.ceil(96 / coinUnit), Math.round(8 / 0.58))
+      : 12;
+    // 直径固定为像素块的整数倍，避免圆周与嘴缘落在半格上产生抖动。
+    const playerSize = large ? coinUnit * playerCells : 24;
     const playerBlock = large ? coinUnit : 2;
     const laneY = large
       ? Math.max(30, pacman.height - playerSize / 2 - 2)
@@ -2503,9 +2547,12 @@
         spawnAt: now + 160 + index * 130,
         eaten: false,
         // 旋转时钟锁定实际吃掉时刻：最宽帧（正面）覆盖嘴部最大张开
-        // 与闭嘴起始的那几帧；440ms 转一圈，每帧 110ms。
+        // 与闭嘴起始的那几帧；每帧 110ms，一周 440ms。
         spinAt:
-          pacman.runStartAt + reachMs - 110 - Math.ceil(reachMs / 440) * 440,
+          pacman.runStartAt +
+          reachMs -
+          PACMAN_SPIN_FRAME_MS -
+          Math.ceil(reachMs / PACMAN_SPIN_CYCLE_MS) * PACMAN_SPIN_CYCLE_MS,
       });
     }
   }
@@ -2526,6 +2573,11 @@
 
   function pacmanTick(now) {
     if (!pacman.running || pacman.reduced) return;
+    const currentDpr = Math.min(window.devicePixelRatio || 1, 2);
+    if (currentDpr !== pacman.dpr) {
+      resizePacman();
+      return;
+    }
     const delta = Math.min(0.06, (now - (pacman.lastFrame || now)) / 1000);
     pacman.lastFrame = now;
 
@@ -2585,8 +2637,10 @@
         const progress = Math.min(1, age / 260);
         const scale = 0.35 + 0.65 * (1 - Math.pow(1 - progress, 3));
         const lift = (1 - progress) * (metrics.coinUnit * 3);
-        const cycle = (((now - coin.spinAt) % 440) + 440) % 440;
-        const frame = Math.floor(cycle / 110) % 4;
+        const cycle =
+          (((now - coin.spinAt) % PACMAN_SPIN_CYCLE_MS) + PACMAN_SPIN_CYCLE_MS) %
+          PACMAN_SPIN_CYCLE_MS;
+        const frame = Math.floor(cycle / PACMAN_SPIN_FRAME_MS) % 4;
         drawPacmanCoin(
           ctx,
           coin.x,
@@ -2603,13 +2657,25 @@
       const mouth = Math.floor(now / 90) % 3;
       const mouthAngle = metrics.large ? pacmanMouthAngle() : null;
       // 入场淡入：从 0 逐渐到正常透明度，衔接左侧边界。
-      const fade = metrics.large
+      const entranceFade = metrics.large
         ? Math.min(
             1,
             Math.max(0, (now - pacman.phaseStart) / PACMAN_ENTRANCE_FADE_MS),
           )
         : 1;
-      ctx.globalAlpha = (metrics.large ? 0.5 : 1) * fade;
+      // 中心越过右边界后再渐隐；状态仍等整只离场才进入 pause。
+      const exitFade = metrics.large
+        ? Math.min(
+            1,
+            Math.max(
+              0,
+              (pacman.exitX - pacman.playerX) /
+                (metrics.playerSize / 2 + 4),
+            ),
+          )
+        : 1;
+      ctx.globalAlpha =
+        (metrics.large ? 0.5 : 1) * Math.min(entranceFade, exitFade);
       drawPacmanSprite(
         ctx,
         pacman.playerX,
@@ -2622,8 +2688,7 @@
       ctx.globalAlpha = 1;
     }
 
-    ctx.globalAlpha = metrics.large ? 0.24 : 1;
-    drawCoinParticles(ctx);
+    drawCoinParticles(ctx, metrics.large ? 0.24 : 1);
     ctx.globalAlpha = 1;
   }
 
@@ -2653,14 +2718,19 @@
             ? [0.38, 0.62, 0.88]
             : [0.08, 0.35, 0.62])[mouthFrame % 3];
     const bodyAlpha = ctx.globalAlpha;
+    const mouthSlope = large ? Math.tan(mouth) : 0;
     ctx.fillStyle = large ? pacman.colors.bodyLarge : pacman.colors.body;
     for (let y = -radius; y < radius; y += block) {
       for (let x = -radius; x < radius; x += block) {
         const dx = x + block / 2;
         const dy = y + block / 2;
         if (dx * dx + dy * dy > radius * radius) continue;
-        const angle = Math.atan2(dy, dx);
-        if (!closed && dx > 0 && Math.abs(angle) < mouth) continue;
+        if (!closed && dx > 0) {
+          const insideMouth = large
+            ? Math.abs(dy) < dx * mouthSlope
+            : Math.abs(Math.atan2(dy, dx)) < mouth;
+          if (insideMouth) continue;
+        }
         ctx.fillRect(Math.round(cx + x), Math.round(cy + y), block, block);
       }
     }
@@ -2673,24 +2743,26 @@
       pacman.mode === "large" ? cy - size * 0.3 : cy - block * 4;
     ctx.fillStyle = pacman.colors.eye;
     ctx.fillRect(Math.round(eyeX), Math.round(eyeY), eyeBlock, eyeBlock);
+    if (large) {
+      // 右上角留一格反光，半透明大精灵的眼睛仍保持清晰的像素层次。
+      ctx.globalAlpha = Math.min(1, bodyAlpha * 1.2);
+      ctx.fillStyle = pacman.colors.shine;
+      ctx.fillRect(
+        Math.round(eyeX + block),
+        Math.round(eyeY),
+        block,
+        block,
+      );
+    }
     ctx.globalAlpha = bodyAlpha;
   }
 
   function drawPacmanCoin(ctx, cx, cy, scale, frame, unit) {
     const large = pacman.mode === "large";
+    const frameIndex = frame % 4;
     const widths = (large
-      ? [
-          [2, 5, 7, 8, 8, 7, 5, 2],
-          [2, 4, 6, 6, 6, 6, 4, 2],
-          [1, 1, 2, 2, 2, 2, 1, 1],
-          [2, 4, 6, 6, 6, 6, 4, 2],
-        ]
-      : [
-          [3, 6, 7, 7, 7, 7, 6, 3],
-          [2, 4, 5, 5, 5, 5, 4, 2],
-          [1, 1, 2, 2, 2, 2, 1, 1],
-          [2, 4, 5, 5, 5, 5, 4, 2],
-        ])[frame % 4];
+      ? PACMAN_COIN_FRAMES_LARGE
+      : PACMAN_COIN_FRAMES_SMALL)[frameIndex];
     ctx.save();
     ctx.translate(Math.round(cx), Math.round(cy));
     ctx.scale(scale, scale);
@@ -2700,7 +2772,7 @@
       ctx.fillRect(-width / 2, -4 * unit + row * unit, width, unit);
     }
     // 大型金币挖出方形中心孔，避免大尺寸下看起来像竖条。
-    if (large && frame % 4 !== 2) {
+    if (large && frameIndex !== 2) {
       const alpha = ctx.globalAlpha;
       ctx.globalAlpha = 1;
       ctx.globalCompositeOperation = "destination-out";
@@ -2708,44 +2780,72 @@
       ctx.globalCompositeOperation = "source-over";
       ctx.globalAlpha = alpha;
     }
-    if (frame % 4 === 0) {
+    if (frameIndex === 0) {
       ctx.fillStyle = pacman.colors.shine;
       ctx.fillRect(-unit * 1.5, -unit * 3, unit, unit);
+    } else if (large && frameIndex !== 2) {
+      // 两个侧转帧把窄高光放在相反内沿，补足四帧旋转的透视方向。
+      ctx.fillStyle = pacman.colors.shine;
+      const shineX = frameIndex === 1 ? -unit * 2 : unit;
+      ctx.fillRect(shineX, -unit, unit, unit * 2);
     }
     ctx.restore();
   }
 
   function spawnCoinBurst(x, y) {
-    for (let index = 0; index < 6; index += 1) {
-      const angle = (Math.PI * 2 * index) / 6 + Math.random() * 0.5;
+    const large = pacman.mode === "large";
+    const count = large ? PACMAN_LARGE_PARTICLE_COUNT : 6;
+    const unit = large ? pacmanMetrics().coinUnit : 2;
+    for (let index = 0; index < count; index += 1) {
+      const angle =
+        (Math.PI * 2 * index) / count + Math.random() * (large ? 0.18 : 0.5);
+      const speed = large
+        ? unit * (3.2 + Math.random() * 2.2)
+        : 35 + Math.random() * 35;
       pacman.particles.push({
         x,
         y,
-        vx: Math.cos(angle) * (35 + Math.random() * 35),
-        vy: Math.sin(angle) * (25 + Math.random() * 35) - 20,
-        life: 0.35,
-        maxLife: 0.35,
+        vx: Math.cos(angle) * speed,
+        vy: large
+          ? Math.sin(angle) * speed - unit * 1.4
+          : Math.sin(angle) * (25 + Math.random() * 35) - 20,
+        gravity: large ? unit * 18 : 260,
+        size: large ? Math.max(3, Math.round(unit * 0.38)) : 2,
+        life: large ? PACMAN_LARGE_PARTICLE_LIFE : 0.35,
+        maxLife: large ? PACMAN_LARGE_PARTICLE_LIFE : 0.35,
       });
     }
   }
 
   function updateCoinParticles(delta) {
-    for (const particle of pacman.particles) {
+    let aliveCount = 0;
+    for (let index = 0; index < pacman.particles.length; index += 1) {
+      const particle = pacman.particles[index];
       particle.x += particle.vx * delta;
       particle.y += particle.vy * delta;
-      particle.vy += 260 * delta;
+      particle.vy += particle.gravity * delta;
       particle.life -= delta;
+      if (particle.life > 0) {
+        pacman.particles[aliveCount] = particle;
+        aliveCount += 1;
+      }
     }
-    pacman.particles = pacman.particles.filter((particle) => particle.life > 0);
+    pacman.particles.length = aliveCount;
   }
 
-  function drawCoinParticles(ctx) {
+  function drawCoinParticles(ctx, sceneAlpha) {
     if (!pacman.particles.length) return;
     ctx.save();
     for (const particle of pacman.particles) {
-      ctx.globalAlpha = Math.max(0, particle.life / particle.maxLife);
+      ctx.globalAlpha =
+        sceneAlpha * Math.max(0, particle.life / particle.maxLife);
       ctx.fillStyle = pacman.colors.coin;
-      ctx.fillRect(Math.round(particle.x), Math.round(particle.y), 2, 2);
+      ctx.fillRect(
+        Math.round(particle.x),
+        Math.round(particle.y),
+        particle.size,
+        particle.size,
+      );
     }
     ctx.restore();
   }
@@ -2901,7 +3001,7 @@
     });
 
     $("startBtn").addEventListener("click", async () => {
-      if (!state.baseConfig) return;
+      if (!state.baseConfig || state.starting) return;
       clearStartHint();
       const config = collectConfig();
       if (!config.app.onboarded) {
@@ -2909,7 +3009,21 @@
         if (!ready) return;
         config.app.onboarded = true;
       }
-      await attemptStart(config, 0);
+      // 启动包含可能的重启 QQ 等待，期间按钮保持“启动中”。
+      state.starting = true;
+      renderStartButton(false);
+      const started = await attemptStart(config, 0);
+      if (!started) {
+        state.starting = false;
+        renderStartButton();
+        return;
+      }
+      window.setTimeout(() => {
+        if (!state.starting) return;
+        if (state.lastSnapshot && state.lastSnapshot.running) return;
+        state.starting = false;
+        renderStartButton();
+      }, 5000);
     });
 
     $("detectQqBtn").addEventListener("click", async () => {
@@ -3165,14 +3279,35 @@
         return true;
       }
       if (result && result.code === "qq_restart_required") {
-        const answer = await showConfirm({
-          title: "需要重启 QQ",
-          message:
-            "系统启动需要重启 QQ，是否立即执行？\n\n重启后 QQ 会带 --force-renderer-accessibility 参数运行。",
-          okText: "立即重启",
-          cancelText: "取消",
-        });
-        if (!answer.ok) return false;
+        const promptEnabled =
+          !config.ui || config.ui.qq_restart_prompt_enabled !== false;
+        let remember = false;
+        if (promptEnabled) {
+          const answer = await showConfirm({
+            title: "需要重启 QQ",
+            message:
+              "本次任务需要重启 QQ，是否立即重启？\n\n重启后 QQ 会带 --force-renderer-accessibility 参数运行，期间任务保持“启动中”。",
+            okText: "立即重启",
+            cancelText: "取消",
+            checkboxLabel: "下次不再提示",
+          });
+          if (!answer.ok) return false;
+          remember = answer.checked;
+        }
+        if (remember) {
+          const next = JSON.parse(JSON.stringify(config));
+          next.ui = next.ui || {};
+          next.ui.qq_restart_prompt_enabled = false;
+          try {
+            const saved = await api().save_config(next);
+            if (saved && saved.ok) state.baseConfig = next;
+          } catch (error) {
+            // 记住选择失败不影响本次重启。
+          }
+          if ($("qqRestartPromptEnabled")) {
+            $("qqRestartPromptEnabled").checked = false;
+          }
+        }
         const restart = await api().restart_qq();
         if (!restart || !restart.ok) {
           const message = (restart && restart.error) || "QQ 重启失败";
