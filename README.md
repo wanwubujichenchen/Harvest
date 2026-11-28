@@ -102,6 +102,10 @@ powershell -ExecutionPolicy Bypass -File build.ps1
 
 界面拉丁字符使用自托管的 [Saira](https://github.com/Omnibus-Type/Saira)（SIL OFL 1.1），许可证见 `src\qqred\webui\frontend\fonts\Saira-OFL.txt`。
 
+## 许可证
+
+本项目采用 [PolyForm Noncommercial License 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)：允许个人学习、研究、修改以及非商业用途的分发，禁止任何商业用途。完整条款见仓库根目录的 [LICENSE](LICENSE)。该许可证不属于 OSI 定义的开源许可证。
+
 ## 免责声明
 
 - 本项目与腾讯、QQ 官方无任何关联。
