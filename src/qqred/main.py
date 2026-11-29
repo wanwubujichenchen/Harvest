@@ -46,7 +46,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def _configure_stdio() -> None:
+    """把标准输出改为 UTF-8，避免非中文控制台输出中文时报编码错误。"""
+    for stream in (sys.stdout, sys.stderr):
+        reconfigure = getattr(stream, "reconfigure", None)
+        if reconfigure is None:
+            continue
+        try:
+            reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
+
 def main() -> int:
+    _configure_stdio()
     args = parse_args()
     try:
         config = load_config(Path(args.config))
