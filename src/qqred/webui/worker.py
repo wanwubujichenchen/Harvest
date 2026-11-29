@@ -6,7 +6,7 @@ import sqlite3
 import threading
 import uuid
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 import comtypes
 
@@ -30,7 +30,7 @@ class RunnerThread(threading.Thread):
         config_path: Path,
         *,
         on_line: Callable[[str], None],
-        on_event: Callable[[dict], None],
+        on_event: Callable[[dict[str, Any]], None],
         approver: Callable[[Candidate], bool] | None = None,
     ) -> None:
         super().__init__(name="qqred-runner", daemon=True)
