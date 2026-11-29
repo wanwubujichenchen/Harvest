@@ -248,5 +248,92 @@ class DesktopExitFlowTest(unittest.TestCase):
         self.assertEqual(closed, [True])
 
 
+class UpdateCheckTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.config_path = Path(self.tmp.name) / "config.yaml"
+        self.config = Config(session=SessionConfig(window_title="测试群"))
+        self.config.ui.repo_url = "https://github.com/wanwubujichenchen/Harvest"
+        save_config(self.config, self.config_path)
+        self.api = DesktopApi(self.config, self.config_path)
+
+    def tearDown(self) -> None:
+        self.api._shutdown()
+        self.tmp.cleanup()
+
+    def test_version_compare(self) -> None:
+        from qqred.webui.api import _is_newer
+
+        self.assertTrue(_is_newer("v1.2.0", "1.1.0"))
+        self.assertTrue(_is_newer("1.10.0", "1.9.9"))
+        self.assertFalse(_is_newer("v1.1.0", "1.1.0"))
+        self.assertFalse(_is_newer("1.1", "1.1.0"))
+
+    def test_parse_repo(self) -> None:
+        from qqred.webui.api import _parse_github_repo
+
+        self.assertEqual(_parse_github_repo("https://github.com/a/b/"), ("a", "b"))
+        self.assertEqual(_parse_github_repo("https://github.com/a/b.git"), ("a", "b"))
+        self.assertIsNone(_parse_github_repo("https://example.com/a/b"))
+        self.assertIsNone(_parse_github_repo(""))
+
+    def _response(self, tag: str):
+        import json
+
+        class _Response:
+            def read(self):
+                return json.dumps(
+                    {
+                        "tag_name": tag,
+                        "html_url": f"https://github.com/a/b/releases/tag/{tag}",
+                        "name": tag,
+                    }
+                ).encode()
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        return _Response()
+
+    def test_check_update_reports_newer_release(self) -> None:
+        from unittest import mock
+
+        with mock.patch(
+            "qqred.webui.api.urllib.request.urlopen",
+            return_value=self._response("v9.9.9"),
+        ):
+            result = self.api.check_update()
+        self.assertTrue(result["ok"])
+        self.assertTrue(result["has_update"])
+        self.assertEqual(result["latest"], "9.9.9")
+        self.assertEqual(result["url"], "https://github.com/a/b/releases/tag/v9.9.9")
+
+    def test_check_update_when_current_is_latest(self) -> None:
+        from unittest import mock
+
+        with mock.patch(
+            "qqred.webui.api.urllib.request.urlopen",
+            return_value=self._response(f"v{__version__}"),
+        ):
+            result = self.api.check_update()
+        self.assertTrue(result["ok"])
+        self.assertFalse(result["has_update"])
+
+    def test_check_update_network_error(self) -> None:
+        import urllib.error
+        from unittest import mock
+
+        with mock.patch(
+            "qqred.webui.api.urllib.request.urlopen",
+            side_effect=urllib.error.URLError("boom"),
+        ):
+            result = self.api.check_update()
+        self.assertFalse(result["ok"])
+        self.assertIn("检查失败", result["error"])
+
+
 if __name__ == "__main__":
     unittest.main()

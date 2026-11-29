@@ -3,11 +3,15 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
+import re
 import shutil
 import sqlite3
 import threading
 import time
+import urllib.error
+import urllib.request
 import uuid
 import webbrowser
 from collections import deque
@@ -73,6 +77,32 @@ def _candidate_payload(candidate: Candidate) -> dict[str, Any]:
         "sender": candidate.sender,
         "bbox": list(candidate.bbox) if candidate.bbox else None,
     }
+
+
+def _parse_github_repo(url: str) -> tuple[str, str] | None:
+    """从仓库地址解析 owner/repo；只支持 github.com。"""
+    text = (url or "").strip().rstrip("/")
+    match = re.match(r"https?://github\.com/([^/]+)/([^/]+)", text)
+    if not match:
+        return None
+    owner, repo = match.group(1), match.group(2)
+    if repo.endswith(".git"):
+        repo = repo[:-4]
+    return owner, repo
+
+
+def _version_tuple(value: str) -> tuple[int, ...]:
+    return tuple(int(part) for part in re.findall(r"\d+", value or ""))
+
+
+def _is_newer(latest: str, current: str) -> bool:
+    """按数字段比较版本；1.1 与 1.1.0 视为相同。"""
+    left = _version_tuple(latest)
+    right = _version_tuple(current)
+    size = max(len(left), len(right))
+    left += (0,) * (size - len(left))
+    right += (0,) * (size - len(right))
+    return left > right
 
 
 class DesktopApi:
@@ -938,6 +968,46 @@ class DesktopApi:
         except Exception as exc:
             return {"ok": False, "error": f"无法打开链接: {exc}"}
         return {"ok": True}
+
+    def check_update(self) -> dict[str, Any]:
+        """查询 GitHub 最新 Release，与当前版本比较。"""
+        with self._lock:
+            repo_url = self.config.ui.repo_url
+        repo = _parse_github_repo(repo_url)
+        if repo is None:
+            return {"ok": False, "error": "仓库地址不是 GitHub 仓库，无法检查更新。"}
+        owner, name = repo
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{owner}/{name}/releases/latest",
+            headers={
+                "Accept": "application/vnd.github+json",
+                "User-Agent": f"Harvest/{__version__}",
+            },
+        )
+        try:
+            with urllib.request.urlopen(request, timeout=6) as response:
+                payload = json.loads(response.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            return {"ok": False, "error": f"检查失败：HTTP {exc.code}"}
+        except (urllib.error.URLError, OSError) as exc:
+            return {"ok": False, "error": f"检查失败：{exc}"}
+        except json.JSONDecodeError:
+            return {"ok": False, "error": "检查失败：返回内容无法解析。"}
+        if not isinstance(payload, dict):
+            return {"ok": False, "error": "检查失败：返回内容格式不正确。"}
+        tag = str(payload.get("tag_name") or "").strip()
+        if not tag:
+            return {"ok": False, "error": "检查失败：发布信息缺少版本号。"}
+        latest = tag.lstrip("vV")
+        return {
+            "ok": True,
+            "current": __version__,
+            "latest": latest,
+            "has_update": _is_newer(latest, __version__),
+            "name": payload.get("name") or tag,
+            "url": payload.get("html_url") or repo_url,
+            "published_at": payload.get("published_at"),
+        }
 
     def hide_to_tray(self) -> dict[str, Any]:
         window = self._window

@@ -1309,8 +1309,33 @@
     }
   }
 
-  async function copyRepoUrl() {
-    const repo = ($("repoUrl").value || "").trim();
+  async function checkUpdate() {
+    const button = $("checkUpdateBtn");
+    if (!button || button.disabled) return;
+    const original = button.textContent;
+    button.disabled = true;
+    button.textContent = "检查中…";
+    try {
+      const result = await api().check_update();
+      if (!result || !result.ok) {
+        toast((result && result.error) || "检查更新失败", true);
+        return;
+      }
+      if (!result.has_update) {
+        toast(`当前已是最新版本 v${result.current}`);
+        return;
+      }
+      toast(`发现新版本 v${result.latest}，正在打开发布页`);
+      await api().open_url(result.url);
+    } catch (error) {
+      toast(`检查更新失败：${error}`, true);
+    } finally {
+      button.disabled = false;
+      button.textContent = original;
+    }
+  }
+
+  async function copyRepoUrl() {    const repo = ($("repoUrl").value || "").trim();
     if (!repo) {
       toast("仓库地址尚未读取", true);
       return;
@@ -3114,6 +3139,7 @@
     $("openLogDirBtn").addEventListener("click", openLogDir);
     $("copyRepoBtn").addEventListener("click", copyRepoUrl);
     $("openRepoBtn").addEventListener("click", openRepo);
+    $("checkUpdateBtn").addEventListener("click", checkUpdate);
 
     $("statsScope").querySelectorAll(".segment").forEach((button) => {
       button.addEventListener("click", () => {
@@ -3659,6 +3685,10 @@
       async open_url(url) {
         pushLine(`浏览器预览模式：已模拟打开 ${url}`);
         return { ok: true };
+      },
+      async check_update() {
+        pushLine("浏览器预览模式：已模拟检查更新。");
+        return { ok: false, error: "浏览器预览模式无法检查更新" };
       },
       async schedule_status(includeTask) {
         const plan = config.schedule || {};
