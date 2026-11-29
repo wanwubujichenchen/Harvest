@@ -179,6 +179,39 @@ class GrabRunner:
             popup, self.config.action.result_timeout_ms
         )
         latency_ms = int((time.monotonic() - started) * 1000)
+
+        if result.detail_view:
+            # 自己发送的红包点开后是领取详情页，无法领取；关闭后继续运行，不暂停。
+            # 该次尝试只用于去重与日志，统计页面不展示。
+            closed = self.action.close(window, popup)
+            finished = self._finish(
+                candidate, GrabStatus.SELF_PACKET, error="self_packet_detail"
+            )
+            self.logger.log(
+                "grab_detail_view",
+                message_key=candidate.message_key,
+                status=GrabStatus.SELF_PACKET.value,
+                latency_ms=latency_ms,
+                popup_class=result.popup_class,
+                closed=closed,
+                audit_failed=not finished,
+                **group_fields,
+            )
+            if not finished:
+                self._report(
+                    "[暂停] 详情页已关闭，但尝试记录写入失败，请人工核对。"
+                )
+                return False
+            if not closed:
+                self._report(
+                    f"{group_prefix}[跳过] 自己发送的红包详情页关闭失败，已暂停。"
+                )
+                return False
+            self._report(
+                f"{group_prefix}[跳过] 打开的是自己发送的红包详情，已关闭并继续。"
+            )
+            return True
+
         status_text = result.raw_text
         if self.config.privacy.store_message_text:
             text_fields = {"status_text": status_text}
@@ -197,12 +230,18 @@ class GrabRunner:
             status=result.status.value,
             amount=str(result.amount) if result.amount is not None else None,
             latency_ms=latency_ms,
+            popup_class=result.popup_class,
+            has_price=result.has_price,
+            has_status=result.has_status,
+            text_count=result.text_count,
             **group_fields,
             **text_fields,
         )
         self._report(
             f"{group_prefix}[结果] {result.status.value} | amount={result.amount} | "
-            f"text={result.raw_text!r} | {latency_ms}ms"
+            f"text={result.raw_text!r} | {latency_ms}ms | "
+            f"popup={result.popup_class} price={result.has_price} "
+            f"status={result.has_status} texts={result.text_count}"
         )
 
         safe_status = (

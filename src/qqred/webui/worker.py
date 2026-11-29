@@ -14,6 +14,7 @@ from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.jsonl_log import JsonlLogger
 from qqred.adapters.single_instance import AlreadyRunning, acquire, release
 from qqred.adapters.uia_action import UiaAction
+from qqred.adapters.uia_cache import UiaElementCache
 from qqred.adapters.uia_perception import UiaPerception
 from qqred.app.coordinator import ObserveRunner
 from qqred.app.grab import GrabRunner
@@ -131,12 +132,13 @@ class RunnerThread(threading.Thread):
 
             store.start_run(run_id, self.config.app.mode)
             run_recorded = True
-            perception = UiaPerception(self.config)
+            element_cache = UiaElementCache()
+            perception = UiaPerception(self.config, element_cache)
             action: UiaAction | None = None
             grab_runner: GrabRunner | None = None
 
             if self.config.app.mode in ("assist", "automatic"):
-                action = UiaAction(self.config)
+                action = UiaAction(self.config, element_cache)
                 grab_runner = GrabRunner(
                     self.config,
                     perception,

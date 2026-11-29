@@ -112,7 +112,7 @@ class PolicyConfig(BaseModel):
 
 
 class PerceptionConfig(BaseModel):
-    poll_interval_ms: int = 200
+    poll_interval_ms: int = 100
     visible_only: bool = True
     focus_before_scan: bool = True
     focus_settle_ms: int = 1200
@@ -158,7 +158,7 @@ class ActionConfig(BaseModel):
     scroll_to_bottom: bool = False
     scroll_notches: int = 5
     restore_foreground: bool = False
-    focus_hold_seconds: int = 10
+    focus_hold_seconds: int = 1
     auto_focus_idle_ms: int = 2000
 
     @field_validator("focus_hold_seconds", "auto_focus_idle_ms")

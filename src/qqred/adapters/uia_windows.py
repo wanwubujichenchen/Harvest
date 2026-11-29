@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import re
+import time
 from collections import Counter
 from dataclasses import dataclass, replace
 from typing import Any
@@ -35,6 +36,8 @@ GROUP_MARKERS = (
 EXCLUDED_TITLES = ("资料卡", "综合搜索")
 _MAIN_TITLES = {"qq", "qqnt"}
 _UNREAD_SUFFIX = re.compile(r"[\(（]\s*\d+\s*[\)）]\s*$")
+# 判为非群窗口的句柄在此时长内不再重复分类；窗口标题或句柄变化会立即重试。
+REJECT_TTL_SECONDS = 3.0
 
 
 @dataclass(frozen=True)
@@ -89,13 +92,19 @@ class GroupWindowDetector:
         self.window_class = window_class
         self._known: dict[int, GroupWindow] = {}
         self._main_hwnds: set[int] = set()
+        # 句柄 -> (标题, 判定时刻)；避免每轮都重新遍历非群窗口的整棵子树。
+        self._rejected: dict[int, tuple[str, float]] = {}
 
     def detect(self) -> list[GroupWindow]:
+        now = time.monotonic()
         windows = find_top_windows(self.process_name, self.window_class)
         by_hwnd = {window.hwnd: window for window in windows}
         for hwnd in list(self._known):
             if hwnd not in by_hwnd:
                 self._known.pop(hwnd, None)
+        for hwnd in list(self._rejected):
+            if hwnd not in by_hwnd:
+                self._rejected.pop(hwnd, None)
         self._main_hwnds &= set(by_hwnd)
 
         groups: list[GroupWindow] = []
@@ -113,11 +122,20 @@ class GroupWindowDetector:
                     minimized=is_minimized(window.hwnd),
                 )
             else:
+                rejected = self._rejected.get(window.hwnd)
+                if (
+                    rejected is not None
+                    and rejected[0] == window.title
+                    and now - rejected[1] < REJECT_TTL_SECONDS
+                ):
+                    continue
                 group = self._classify(window)
                 if group is None:
                     self._known.pop(window.hwnd, None)
+                    self._rejected[window.hwnd] = (window.title, now)
                 else:
                     self._known[window.hwnd] = group
+                    self._rejected.pop(window.hwnd, None)
             if group is not None:
                 groups.append(group)
         return _finalize(groups)
@@ -126,14 +144,21 @@ class GroupWindowDetector:
         if hwnd is None:
             self._known.clear()
             self._main_hwnds.clear()
+            self._rejected.clear()
         else:
             self._known.pop(hwnd, None)
             self._main_hwnds.discard(hwnd)
+            self._rejected.pop(hwnd, None)
 
     def _classify(self, window: WindowInfo) -> GroupWindow | None:
         if window.hwnd in self._main_hwnds:
             return None
         if any(title in window.title for title in EXCLUDED_TITLES):
+            return None
+
+        # 主窗口标题固定为 QQ/QQNT；用标题直接排除，避免每次遍历整棵主窗口树。
+        if window.title.strip().lower() in _MAIN_TITLES:
+            self._main_hwnds.add(window.hwnd)
             return None
 
         header_name = _header_name(window)

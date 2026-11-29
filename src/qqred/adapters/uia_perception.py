@@ -7,6 +7,7 @@ import time
 from datetime import datetime
 from typing import Any
 
+from qqred.adapters.uia_cache import UiaElementCache
 from qqred.adapters.uia_nav import (
     SESSION_LIST_CLASS,
     chat_header,
@@ -44,6 +45,8 @@ MESSAGE_LIST_CLASS = "ml-list"
 MESSAGE_ITEM_CLASS = "ml-item"
 CARD_CLASS = "lucky-money__bg"
 SENDER_CLASS = "avatar-span"
+# 新出现的消息行可能晚于卡片渲染；这段时间内“没有卡片”的结论不作数。
+_CARD_NEGATIVE_TTL_S = 1.0
 
 
 def _adapter_version() -> str:
@@ -53,19 +56,23 @@ def _adapter_version() -> str:
         return "unknown"
 
 
+def _is_card(node: Any) -> bool:
+    return CARD_CLASS in (node.ClassName or "")
+
+
 class UiaPerception:
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self, config: Config, cache: UiaElementCache | None = None
+    ) -> None:
         self.config = config
         self.adapter_name = "windows_uia"
         self.adapter_version = _adapter_version()
-        # 每个窗口单独缓存消息容器；多群窗口之间互不干扰。
-        self._cache: dict[int, tuple[Any, Any | None]] = {}
+        # 每个窗口单独缓存容器与元素；多群窗口之间互不干扰。
+        # 动作层可传入同一实例，复用扫描阶段已定位的元素。
+        self.cache = cache if cache is not None else UiaElementCache()
 
     def invalidate(self, hwnd: int | None = None) -> None:
-        if hwnd is None:
-            self._cache.clear()
-        else:
-            self._cache.pop(hwnd, None)
+        self.cache.invalidate(hwnd)
 
     def detect_group_windows(self) -> list[GroupWindow]:
         """只读检测用户拖出的独立群窗口。"""
@@ -158,7 +165,7 @@ class UiaPerception:
         return chat_header(window.control)
 
     def _message_area(self, window: WindowInfo) -> Any:
-        cached = self._cache.get(window.hwnd)
+        cached = self.cache.containers(window.hwnd)
         if cached is not None:
             return cached[0]
         area = find_descendant(
@@ -168,11 +175,11 @@ class UiaPerception:
         )
         if area is None:
             raise PerceptionError("message_list_missing", "未找到消息列表容器")
-        self._cache[window.hwnd] = (area, None)
+        self.cache.remember_containers(window.hwnd, area, None)
         return area
 
     def _message_list(self, window: WindowInfo, area: Any) -> Any:
-        cached = self._cache.get(window.hwnd)
+        cached = self.cache.containers(window.hwnd)
         if cached is not None and cached[1] is not None:
             return cached[1]
         message_list = find_descendant(
@@ -182,7 +189,7 @@ class UiaPerception:
         )
         if message_list is None:
             raise PerceptionError("ml_list_missing", "未找到 ml-list")
-        self._cache[window.hwnd] = (area, message_list)
+        self.cache.remember_containers(window.hwnd, area, message_list)
         return message_list
 
     def _rows(self, message_list: Any) -> list[Any]:
@@ -196,7 +203,24 @@ class UiaPerception:
                 continue
         return rows
 
-    def _is_at_bottom(self, area: Any) -> bool | None:
+    @staticmethod
+    def _thumb_at_bottom(track: Any, thumb: Any, tolerance_px: int) -> bool | None:
+        track_rect = rect_of(track)
+        thumb_rect = rect_of(thumb)
+        if track_rect is None or thumb_rect is None:
+            return None
+        return thumb_rect[3] >= track_rect[3] - tolerance_px
+
+    def _is_at_bottom(self, area: Any, hwnd: int) -> bool | None:
+        """判断列表是否在底部；滚动条元素按窗口缓存，失效后再全树重找。"""
+        cached = self.cache.scrollbar(hwnd)
+        if cached is not None:
+            at_bottom = self._thumb_at_bottom(
+                cached[0], cached[1], self.config.perception.bottom_tolerance_px
+            )
+            if at_bottom is not None:
+                return at_bottom
+            self.cache.forget_scrollbar(hwnd)
         track = find_descendant(
             area,
             lambda node: "v-scrollbar-track" in (node.ClassName or ""),
@@ -211,14 +235,32 @@ class UiaPerception:
         )
         if thumb is None:
             return None
-        track_rect = rect_of(track)
-        thumb_rect = rect_of(thumb)
-        if track_rect is None or thumb_rect is None:
-            return None
-        return (
-            thumb_rect[3]
-            >= track_rect[3] - self.config.perception.bottom_tolerance_px
+        self.cache.remember_scrollbar(hwnd, track, thumb)
+        return self._thumb_at_bottom(
+            track, thumb, self.config.perception.bottom_tolerance_px
         )
+
+    def _card_for_row(
+        self, hwnd: int, row: Any, row_id: str | None
+    ) -> tuple[Any | None, Any | None]:
+        """按行缓存“有没有卡片”这一结构事实；卡片名称仍每次实时读取。"""
+        if row_id and self.cache.card_known(hwnd, row_id):
+            card = self.cache.card(hwnd, row_id)
+            if card is None:
+                age = self.cache.card_checked_age(hwnd, row_id)
+                if age is not None and age >= _CARD_NEGATIVE_TTL_S:
+                    return None, None
+                # 行刚出现，卡片可能还没渲染；继续向下重新查找。
+            else:
+                rect = rect_of(card)
+                if rect is not None:
+                    return card, rect
+                # 缓存的元素已失效，下面重新定位并覆盖缓存。
+        card = find_descendant(row, _is_card, max_depth=8)
+        rect = rect_of(card) if card is not None else None
+        if row_id:
+            self.cache.remember_card(hwnd, row_id, card)
+        return card, rect
 
     def health_check(self, window: WindowInfo) -> HealthReport:
         try:
@@ -303,6 +345,7 @@ class UiaPerception:
         candidates: list[Candidate] = []
         visible_rows = 0
         row_count = len(rows)
+        touched_rows: set[str] = set()
         # automatic 只关心最后几行；减少后台窗口的 UIA 查询次数，降低卡顿。
         first_ordinal = 0
         if self.config.app.mode == "automatic":
@@ -319,15 +362,19 @@ class UiaPerception:
             if ordinal < first_ordinal:
                 continue
 
-            card = find_descendant(
-                row,
-                lambda child: CARD_CLASS in (child.ClassName or ""),
-                max_depth=8,
-            )
+            try:
+                row_id = (row.AutomationId or "").strip() or None
+            except Exception:
+                # 消息行已失效；丢弃该观测，下一轮重新读取。
+                continue
+            if row_id:
+                touched_rows.add(row_id)
+                # 供动作层直接复用，省掉重扫全部消息行。
+                self.cache.remember_row(window.hwnd, row_id, row)
+
+            card, card_rect = self._card_for_row(window.hwnd, row, row_id)
             if card is None:
                 continue
-
-            card_rect = rect_of(card)
             if self.config.perception.visible_only and not rect_visible(
                 card_rect, viewport
             ):
@@ -335,9 +382,10 @@ class UiaPerception:
 
             try:
                 card_text = card.Name or ""
-                row_id = (row.AutomationId or "").strip() or None
             except Exception:
-                # 卡片或消息行已失效；丢弃该观测，下一轮重新读取。
+                # 卡片元素已失效；丢弃本轮缓存，下一轮重新定位。
+                if row_id:
+                    self.cache.forget_card(window.hwnd, row_id)
                 continue
             info = parse_card_name(card_text)
             sender = self._find_sender(row)
@@ -387,12 +435,15 @@ class UiaPerception:
         if visible_rows == 0:
             raise PerceptionError("no_visible_rows", "消息列表没有可见行")
 
+        # 只保留本轮仍然存在的行，缓存不随群消息增长。
+        self.cache.retain_rows(window.hwnd, touched_rows)
+
         elapsed_ms = (time.perf_counter() - started) * 1000
         return ScanResult(
             candidates=candidates,
             rows=len(rows),
             visible_rows=visible_rows,
             viewport=viewport,
-            at_bottom=self._is_at_bottom(area),
+            at_bottom=self._is_at_bottom(area, window.hwnd),
             elapsed_ms=elapsed_ms,
         )

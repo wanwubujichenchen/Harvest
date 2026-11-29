@@ -3839,7 +3839,7 @@
         allow_automatic: true,
       },
       perception: {
-        poll_interval_ms: 200,
+        poll_interval_ms: 100,
         visible_only: true,
         focus_before_scan: true,
         focus_settle_ms: 1200,
@@ -3855,8 +3855,8 @@
         respect_user_input_ms: 500,
         scroll_to_bottom: true,
         scroll_notches: 5,
-        restore_foreground: true,
-        focus_hold_seconds: 10,
+        restore_foreground: false,
+        focus_hold_seconds: 1,
         auto_focus_idle_ms: 2000,
       },
       privacy: {

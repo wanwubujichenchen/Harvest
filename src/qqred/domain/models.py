@@ -35,6 +35,8 @@ class GrabStatus(StrEnum):
     SKIPPED = "skipped"
     NETWORK_ERROR = "network_error"
     UNKNOWN = "unknown"
+    # 打开的是自己发送红包的领取详情页，无法领取；不计入统计，只保留日志与去重记录。
+    SELF_PACKET = "self_packet"
 
 
 @dataclass(frozen=True)
@@ -85,6 +87,13 @@ class GrabResult:
     amount: Decimal | None
     raw_text: str | None
     latency_ms: int
+    # 结果诊断：用于区分“文案未覆盖”和“读到了错误的弹窗”，不含正文。
+    popup_class: str | None = None
+    has_price: bool = False
+    has_status: bool = False
+    text_count: int = 0
+    # True 表示打开的是自己发送红包的“领取详情”页，不是领取结果。
+    detail_view: bool = False
 
 
 class PerceptionError(RuntimeError):

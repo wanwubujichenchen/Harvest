@@ -11,6 +11,7 @@ from typing import Any
 
 import uiautomation as auto
 
+from qqred.adapters.uia_cache import UiaElementCache
 from qqred.adapters.uia_nav import chat_header, session_items, session_name
 from qqred.adapters.window import (
     WindowInfo,
@@ -35,6 +36,11 @@ MESSAGE_AREA_CLASS = "chat-msg-area__vlist"
 MESSAGE_LIST_CLASS = "ml-list"
 MESSAGE_ITEM_CLASS = "ml-item"
 CARD_CLASS = "lucky-money__bg"
+# 弹窗浮层宿主：消息区向上第 5 层的容器，快捷搜索从这里开始。
+OVERLAY_SCOPE_CLASS = "container-content"
+# 自己发送的红包点开后是领取详情页，内部容器与领取结果弹窗不同。
+DETAIL_CONTAINER_CLASS = "detail-container"
+DETAIL_TITLE_TEXT = "领取详情"
 POPUP_CLASSES = ("send-lucky-money-dialog", "q-popup__main")
 CLOSE_ICON_CLASS = "lucky-money-close-icon"
 PRICE_CLASS = "price"
@@ -151,10 +157,17 @@ def _collect_texts(control: Any, max_nodes: int = 200) -> list[str]:
 
 
 class UiaAction:
-    def __init__(self, config: Config) -> None:
+    def __init__(
+        self, config: Config, cache: UiaElementCache | None = None
+    ) -> None:
         self.config = config
+        # 与扫描层共享同一份元素缓存时，可直接复用已定位的容器、行与卡片。
+        self.cache = cache if cache is not None else UiaElementCache()
 
     def _message_list(self, window: WindowInfo) -> Any:
+        cached = self.cache.containers(window.hwnd)
+        if cached is not None and cached[1] is not None:
+            return cached[0], cached[1]
         area = find_descendant(
             window.control,
             lambda node: MESSAGE_AREA_CLASS in (node.ClassName or ""),
@@ -169,29 +182,70 @@ class UiaAction:
         )
         if message_list is None:
             raise ActionError("ml_list_missing", "未找到 ml-list")
+        self.cache.remember_containers(window.hwnd, area, message_list)
         return area, message_list
+
+    @staticmethod
+    def _row_id(row: Any) -> str | None:
+        try:
+            return (row.AutomationId or "").strip() or None
+        except Exception:
+            return None
 
     def _find_row(self, window: WindowInfo, candidate: Candidate) -> Any:
         if not candidate.message_row_id:
             raise ActionError("row_id_missing", "候选没有稳定的 AutomationId")
-        _, message_list = self._message_list(window)
-        for row in get_children(message_list):
-            if MESSAGE_ITEM_CLASS not in (row.ClassName or ""):
-                continue
-            if (row.AutomationId or "").strip() == candidate.message_row_id:
-                return row
+        row_id = candidate.message_row_id
+        cached = self.cache.row(window.hwnd, row_id)
+        if cached is not None:
+            if self._row_id(cached) == row_id:
+                return cached
+            # 行元素被虚拟列表回收后可能复用给其他消息，键一致才可信。
+            self.cache.forget_row(window.hwnd, row_id)
+        # 缓存未命中或已失效：遍历一次；失败时失效容器缓存再重试。
+        for attempt in range(2):
+            _, message_list = self._message_list(window)
+            for row in get_children(message_list):
+                try:
+                    if MESSAGE_ITEM_CLASS not in (row.ClassName or ""):
+                        continue
+                except Exception:
+                    continue
+                if self._row_id(row) == row_id:
+                    self.cache.remember_row(window.hwnd, row_id, row)
+                    return row
+            if attempt == 0:
+                self.cache.invalidate(window.hwnd)
         raise ActionError("row_missing", "未找到候选所在的消息行")
+
+    def _cached_card(self, window: WindowInfo, row_id: str | None) -> Any | None:
+        if not row_id:
+            return None
+        card = self.cache.card(window.hwnd, row_id)
+        if card is None:
+            return None
+        # BoundingRectangle 是实时读取；取不到说明元素已被回收。
+        if rect_of(card) is None:
+            self.cache.forget_card(window.hwnd, row_id)
+            return None
+        return card
 
     def find_card(self, window: WindowInfo, candidate: Candidate) -> Any:
         row = self._find_row(window, candidate)
-        card = find_descendant(
-            row,
-            lambda node: CARD_CLASS in (node.ClassName or ""),
-            max_depth=8,
-        )
+        card = self._cached_card(window, candidate.message_row_id)
+        if card is None:
+            card = find_descendant(
+                row,
+                lambda node: CARD_CLASS in (node.ClassName or ""),
+                max_depth=8,
+            )
         if card is None:
             raise ActionError("card_missing", "消息行中没有红包卡片")
-        info = parse_card_name(card.Name or "")
+        try:
+            card_name = card.Name or ""
+        except Exception as exc:
+            raise ActionError("card_stale", f"卡片元素已失效: {exc}") from exc
+        info = parse_card_name(card_name)
         if info.card_type != candidate.card_type:
             raise ActionError(
                 "candidate_type_changed",
@@ -244,14 +298,57 @@ class UiaAction:
                 return chat_header(window.control) == chat_name
         return False
 
+    @staticmethod
+    def _is_popup(node: Any) -> bool:
+        return any(class_name in (node.ClassName or "") for class_name in POPUP_CLASSES)
+
+    @staticmethod
+    def _alive(control: Any) -> bool:
+        """元素是否仍在界面上；BoundingRectangle 与 IsOffscreen 都是实时读取。"""
+        try:
+            if rect_of(control) is None:
+                return False
+            return not control.IsOffscreen
+        except Exception:
+            return False
+
+    def _overlay_scope(self, window: WindowInfo) -> Any | None:
+        """弹窗浮层宿主；找不到时返回 None，调用方退回全窗搜索。"""
+        if self.cache.overlay_resolved(window.hwnd):
+            return self.cache.overlay(window.hwnd)
+        scope = None
+        try:
+            cached = self.cache.containers(window.hwnd)
+            area = cached[0] if cached is not None else None
+            if area is None:
+                area = find_descendant(
+                    window.control,
+                    lambda node: MESSAGE_AREA_CLASS in (node.ClassName or ""),
+                    max_depth=30,
+                )
+            node = area
+            for _ in range(10):
+                if node is None:
+                    break
+                node = node.GetParentControl()
+                if node is None:
+                    break
+                if OVERLAY_SCOPE_CLASS in (node.ClassName or ""):
+                    scope = node
+                    break
+        except Exception:
+            scope = None
+        self.cache.remember_overlay(window.hwnd, scope)
+        return scope
+
     def find_popup(self, window: WindowInfo) -> Any | None:
-        return find_descendant(
-            window.control,
-            lambda node: any(
-                class_name in (node.ClassName or "") for class_name in POPUP_CLASSES
-            ),
-            max_depth=30,
-        )
+        """先查浮层宿主的浅层（弹窗通常挂在这里），未命中再退回全窗搜索。"""
+        scope = self._overlay_scope(window)
+        if scope is not None:
+            found = find_descendant(scope, self._is_popup, max_depth=3)
+            if found is not None:
+                return found
+        return find_descendant(window.control, self._is_popup, max_depth=30)
 
     def wait_result(self, window: WindowInfo, timeout_ms: int) -> Any | None:
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
@@ -262,10 +359,48 @@ class UiaAction:
             time.sleep(0.1)
         return None
 
+    @staticmethod
+    def _class_of(control: Any) -> str | None:
+        try:
+            return control.ClassName or ""
+        except Exception:
+            return None
+
+    def _is_detail_view(self, popup: Any) -> bool:
+        """领取详情页（自己发送的红包）与领取结果弹窗顶层类名相同，靠内部结构区分。
+
+        正常结果弹窗是 ``container > info-container``，详情页是
+        ``container > detail-container``，标题文本为“领取详情”。动画期间容器可能
+        尚未出现，所以同时用标题文本兜底。
+        """
+        found = find_descendant(
+            popup,
+            lambda node: DETAIL_CONTAINER_CLASS in (node.ClassName or "")
+            or (
+                node.ControlTypeName == "TextControl"
+                and (node.Name or "").strip() == DETAIL_TITLE_TEXT
+            ),
+            max_depth=4,
+        )
+        return found is not None
+
     def read_result(self, popup: Any, timeout_ms: int = 2000) -> GrabResult:
+        popup_class = self._class_of(popup)
+        if self._is_detail_view(popup):
+            # 自己发送的普通红包无法领取；立即返回，由调用方关闭详情页并继续。
+            return GrabResult(
+                status=GrabStatus.SELF_PACKET,
+                amount=None,
+                raw_text=None,
+                latency_ms=0,
+                popup_class=popup_class,
+                detail_view=True,
+            )
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
         amount: Decimal | None = None
         status_text: str | None = None
+        price_node: Any | None = None
+        status_node: Any | None = None
         while time.monotonic() < deadline:
             price_node = find_descendant(
                 popup,
@@ -285,7 +420,8 @@ class UiaAction:
                 break
             time.sleep(0.1)
 
-        joined_text = " | ".join(_collect_texts(popup))
+        texts = _collect_texts(popup)
+        joined_text = " | ".join(texts)
         if not status_text and joined_text:
             status_text = joined_text
 
@@ -297,6 +433,10 @@ class UiaAction:
             amount=amount,
             raw_text=status_text,
             latency_ms=0,
+            popup_class=popup_class,
+            has_price=price_node is not None,
+            has_status=status_node is not None,
+            text_count=len(texts),
         )
 
     def close(self, window: WindowInfo, popup: Any) -> bool:
@@ -307,7 +447,7 @@ class UiaAction:
             show_window(window.hwnd)
             time.sleep(0.6)
         try:
-            if self.find_popup(window) is None:
+            if not self._alive(popup):
                 # 结果弹窗可能已自动关闭；无需再找关闭按钮。
                 return True
 
@@ -341,7 +481,8 @@ class UiaAction:
                 return False
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
-                if self.find_popup(window) is None:
+                # 只对已知弹窗做存在性判定，避免每 100ms 一次全窗搜索。
+                if not self._alive(popup):
                     return True
                 time.sleep(0.1)
             return False

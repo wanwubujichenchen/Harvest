@@ -4,6 +4,7 @@ import tempfile
 import threading
 import unittest
 from datetime import date, datetime
+from decimal import Decimal
 from pathlib import Path
 
 from pydantic import ValidationError
@@ -12,6 +13,7 @@ from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.windows_tasks import build_task_xml
 from qqred.app.coordinator import ObserveRunner
 from qqred.config import Config, ScheduleConfig, SessionConfig
+from qqred.domain.models import GrabStatus
 from qqred.domain.schedule import SchedulePlan, parse_range
 from qqred.webui.api import DesktopApi
 from qqred.webui.scheduler import RunScheduler
@@ -411,6 +413,21 @@ class AttemptStatsV3Test(unittest.TestCase):
         self.assertIn("scan_count", columns)
         store.close()
         self.store = AttemptStore(self.path)
+
+    def test_self_packet_rows_are_excluded_from_stats(self) -> None:
+        self.store.start("k1", "r1", group_name="测试群")
+        self.store.finish("k1", GrabStatus.SUCCESS, amount=Decimal("0.01"))
+        self.store.start("k2", "r2", group_name="测试群")
+        self.store.finish("k2", GrabStatus.SELF_PACKET, error="self_packet_detail")
+        self.store.start("k3", "r3", group_name="只有自己红包的群")
+        self.store.finish("k3", GrabStatus.SELF_PACKET, error="self_packet_detail")
+
+        stats = self.store.stats()
+        self.assertEqual(stats["summary"]["attempt_count"], 1)
+        self.assertEqual(stats["summary"]["success_count"], 1)
+        self.assertEqual(stats["summary"]["other_count"], 0)
+        self.assertEqual([group["group_name"] for group in stats["groups"]], ["测试群"])
+        self.assertEqual(stats["groups"][0]["attempt_count"], 1)
 
 
 class StatsApiV3Test(unittest.TestCase):

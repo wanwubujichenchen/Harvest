@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import sqlite3
 import tempfile
+import time
 import unittest
 from datetime import datetime, timedelta
 from decimal import Decimal
@@ -47,6 +48,157 @@ class ResultParsingTest(unittest.TestCase):
 
     def test_classify_unknown(self) -> None:
         self.assertEqual(classify_result("恭喜发财"), GrabStatus.UNKNOWN)
+
+
+class ReadResultDiagnosticsTest(unittest.TestCase):
+    """结果诊断字段用于区分“文案未覆盖”和“读到了错误的弹窗”。"""
+
+    class _Node:
+        def __init__(
+            self,
+            class_name: str = "",
+            name: str = "",
+            control_type: str = "TextControl",
+            children=(),
+        ) -> None:
+            self.ClassName = class_name
+            self.Name = name
+            self.ControlTypeName = control_type
+            self._children = list(children)
+
+        def GetChildren(self):
+            return list(self._children)
+
+    def _action(self):
+        from qqred.adapters.uia_action import UiaAction
+
+        return UiaAction(Config(session=SessionConfig(window_title="测试群")))
+
+    def test_records_missing_fields_and_text_count(self) -> None:
+        popup = self._Node(
+            "q-popup__main",
+            control_type="PaneControl",
+            children=[
+                self._Node(name="红包已被抢完"),
+                self._Node(name="查看记录", control_type="ButtonControl"),
+            ],
+        )
+        result = self._action().read_result(popup, timeout_ms=1)
+        self.assertEqual(result.popup_class, "q-popup__main")
+        self.assertFalse(result.has_price)
+        self.assertFalse(result.has_status)
+        self.assertEqual(result.text_count, 2)
+        self.assertEqual(result.status, GrabStatus.UNKNOWN)
+        self.assertEqual(result.raw_text, "红包已被抢完 | 查看记录")
+
+    def test_records_present_fields(self) -> None:
+        price = self._Node(
+            "price",
+            control_type="PaneControl",
+            children=[self._Node(name="0.02")],
+        )
+        status = self._Node("save-word", name="已存入零钱")
+        popup = self._Node(
+            "send-lucky-money-dialog",
+            control_type="PaneControl",
+            children=[price, status],
+        )
+        result = self._action().read_result(popup, timeout_ms=1)
+        self.assertEqual(result.popup_class, "send-lucky-money-dialog")
+        self.assertTrue(result.has_price)
+        self.assertTrue(result.has_status)
+        self.assertEqual(result.amount, Decimal("0.02"))
+        self.assertEqual(result.status, GrabStatus.SUCCESS)
+
+    def test_detail_view_returns_without_waiting(self) -> None:
+        popup = self._Node(
+            "send-lucky-money-dialog",
+            control_type="PaneControl",
+            children=[
+                self._Node(
+                    "container",
+                    control_type="PaneControl",
+                    children=[self._Node("detail-container", control_type="PaneControl")],
+                )
+            ],
+        )
+        started = time.monotonic()
+        result = self._action().read_result(popup, timeout_ms=5000)
+        self.assertLess(time.monotonic() - started, 0.5, "详情页应立即返回")
+        self.assertTrue(result.detail_view)
+        self.assertEqual(result.status, GrabStatus.SELF_PACKET)
+        self.assertIsNone(result.amount)
+
+    def test_detail_view_detected_by_title_during_animation(self) -> None:
+        popup = self._Node(
+            "send-lucky-money-dialog",
+            control_type="PaneControl",
+            children=[
+                self._Node(
+                    "container",
+                    control_type="PaneControl",
+                    children=[self._Node(name="领取详情")],
+                )
+            ],
+        )
+        result = self._action().read_result(popup, timeout_ms=5000)
+        self.assertTrue(result.detail_view)
+
+    def test_claim_dialog_detail_link_is_not_detail_view(self) -> None:
+        price = self._Node("price", control_type="PaneControl", children=[self._Node(name="0.02")])
+        status = self._Node("save-word", name="已存入零钱")
+        popup = self._Node(
+            "send-lucky-money-dialog",
+            control_type="PaneControl",
+            children=[
+                self._Node(
+                    "container",
+                    control_type="PaneControl",
+                    children=[price, status, self._Node(name="查看领取详情")],
+                )
+            ],
+        )
+        result = self._action().read_result(popup, timeout_ms=1)
+        self.assertFalse(result.detail_view)
+        self.assertEqual(result.status, GrabStatus.SUCCESS)
+
+
+class SelfPacketDetailTest(unittest.TestCase):
+    def _runner(self, action: FakeAction, store: FakeStore, logger: FakeLogger):
+        config = Config(session=SessionConfig(window_title="测试群"))
+        return GrabRunner(config, FakePerception(), action, store, logger)
+
+    def _action(self, close_ok: bool) -> FakeAction:
+        action = FakeAction()
+        action.result = GrabResult(
+            status=GrabStatus.SELF_PACKET,
+            amount=None,
+            raw_text=None,
+            latency_ms=0,
+            popup_class="send-lucky-money-dialog q-popup__main",
+            detail_view=True,
+        )
+        action.close = lambda window, popup: close_ok  # type: ignore[method-assign]
+        return action
+
+    def test_detail_view_closes_and_continues(self) -> None:
+        logger = FakeLogger()
+        store = FakeStore()
+        runner = self._runner(self._action(close_ok=True), store, logger)
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(store.finished[0][1], GrabStatus.SELF_PACKET)
+        self.assertEqual(store.finished[0][2]["error"], "self_packet_detail")
+        self.assertIsNone(store.finished[0][2]["amount"])
+        self.assertIn("grab_detail_view", [event for event, _ in logger.events])
+
+    def test_detail_close_failure_pauses(self) -> None:
+        logger = FakeLogger()
+        store = FakeStore()
+        runner = self._runner(self._action(close_ok=False), store, logger)
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        event = dict(logger.events)["grab_detail_view"]
+        self.assertFalse(event["closed"])
+        self.assertEqual(store.finished[0][1], GrabStatus.SELF_PACKET)
 
 
 class AttemptStoreTest(unittest.TestCase):

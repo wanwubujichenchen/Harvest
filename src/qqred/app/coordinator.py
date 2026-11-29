@@ -32,6 +32,11 @@ from qqred.config import Config
 from qqred.domain.models import Candidate, CardState, CardType, PerceptionError, ScanResult
 from qqred.domain.policy import ActionBudget, is_recent_row, should_skip_self
 
+# 群窗口集合的刷新间隔；窗口拖出/关闭最多滞后该时长被发现。
+_WINDOW_REFRESH_INTERVAL_S = 2.0
+# 领取后延迟归还前台的时长，等结果弹窗与 QQ 激活稳定。
+_RESTORE_DELAY_S = 0.35
+
 
 @dataclass
 class CandidateRecord:
@@ -139,6 +144,7 @@ class ObserveRunner:
         self._focus_captured_at: float | None = None
         self._restore_pending_logged = False
         self._restore_deadline = 0.0
+        self._restore_not_before = 0.0
         self._focus_hold_until = 0.0
         self._self_input_at = -999.0
         self._declined: set[str] = set()
@@ -489,11 +495,12 @@ class ObserveRunner:
         )
 
     def _after_grab(self, window: WindowInfo, was_minimized: bool) -> None:
-        """领取后归还原前台，并恢复窗口原本的最小化状态。"""
-        if self.config.action.restore_foreground:
-            # 等待结果弹窗/QQ 激活完成，避免抢前台发生在归还之后。
-            time.sleep(0.35)
-            self._restore_foreground(require_user_active=False)
+        """领取后延迟归还原前台，并恢复窗口原本的最小化状态。
+
+        延迟用截止时间表达，不在这里阻塞：扫描线程可以把这段时间用于下一轮扫描。
+        """
+        if self._restore_hwnd is not None:
+            self._restore_not_before = time.monotonic() + _RESTORE_DELAY_S
         if was_minimized and not is_minimized(window.hwnd):
             minimize_window(window.hwnd)
 
@@ -687,7 +694,7 @@ class ObserveRunner:
             return 2
 
         started = time.monotonic()
-        detected = True
+        next_window_refresh = started + _WINDOW_REFRESH_INTERVAL_S
         try:
             while not self._stop.is_set():
                 self._checkpoint()
@@ -711,9 +718,11 @@ class ObserveRunner:
                     self._sleep(self.config.perception.poll_interval_ms / 1000)
                     continue
 
-                if not detected:
+                now = time.monotonic()
+                if now >= next_window_refresh:
+                    # 窗口集合按固定间隔刷新；扫描循环不再每轮重识别全部窗口。
                     windows = self._refresh_windows()
-                detected = False
+                    next_window_refresh = now + _WINDOW_REFRESH_INTERVAL_S
                 if not windows:
                     now = time.monotonic()
                     if now - self._last_no_window_log >= 10.0:
@@ -727,6 +736,8 @@ class ObserveRunner:
                             "run_stopped", reason="group_windows_missing"
                         )
                         return 2
+                    # 没有窗口时每轮都重新检测，用户拖出窗口后能尽快接上。
+                    next_window_refresh = 0.0
                     self._sleep(max(0.5, self.config.perception.poll_interval_ms / 1000))
                     continue
 
@@ -741,6 +752,8 @@ class ObserveRunner:
                         self.perception.invalidate(window.hwnd)
                         self._window_detector.invalidate(window.hwnd)
                         self._health_checked.discard(window.hwnd)
+                        # 窗口句柄可能已变化，下一轮立即重新识别。
+                        next_window_refresh = 0.0
                         self._log_window_error(window, exc)
                         continue
                     self._count_scan()
@@ -780,7 +793,7 @@ class ObserveRunner:
             return 0
         finally:
             self._flush_scans()
-            self._restore_foreground(require_user_active=False)
+            self._restore_foreground(require_user_active=False, force=True)
             self.logger.log(
                 "run_finished",
                 reason="stopped" if self._stop.is_set() else "completed",
@@ -790,6 +803,9 @@ class ObserveRunner:
     def _capture_foreground(self, window: WindowInfo | None = None) -> None:
         target = window or self.window
         if not self.config.action.restore_foreground or target is None:
+            return
+        if self.config.session.window_mode == "independent_windows":
+            # 独立群窗口模式全程不抢占前台，Invoke 在后台完成，无需记录与归还。
             return
         if is_foreground(target.hwnd):
             return
@@ -811,6 +827,7 @@ class ObserveRunner:
         self._focus_captured_at = None
         self._restore_pending_logged = False
         self._restore_deadline = 0.0
+        self._restore_not_before = 0.0
 
     def _mark_restored(self, target: int) -> None:
         self._clear_restore()
@@ -820,8 +837,13 @@ class ObserveRunner:
         self.logger.log("focus_restored", hwnd=target)
         self._report("[自动] 已归还原前台窗口。")
 
-    def _restore_foreground(self, *, require_user_active: bool) -> None:
+    def _restore_foreground(
+        self, *, require_user_active: bool, force: bool = False
+    ) -> None:
         if self._restore_hwnd is None or self.window is None:
+            return
+        if not force and time.monotonic() < self._restore_not_before:
+            # 刚从领取动作回来，等弹窗与 QQ 激活稳定后再归还。
             return
         current = foreground_hwnd()
         if current == self._restore_hwnd:
@@ -892,7 +914,7 @@ class ObserveRunner:
         if ok:
             time.sleep(0.6)
             if self.config.session.window_mode == "main":
-                self._restore_foreground(require_user_active=False)
+                self._restore_foreground(require_user_active=False, force=True)
         return ok
 
     def run(
@@ -954,7 +976,7 @@ class ObserveRunner:
                 self.logger.log("chat_selected", chat=target_chat, ok=ready)
                 self._report(f"目标会话: {target_chat!r} {'已就绪' if ready else '切换失败'}")
                 if not ready:
-                    self._restore_foreground(require_user_active=False)
+                    self._restore_foreground(require_user_active=False, force=True)
                     return 1
             else:
                 current = self.perception.active_chat(self.window)
@@ -966,9 +988,9 @@ class ObserveRunner:
                         f"当前会话为 {current!r}，不是目标 {target_chat!r}；"
                         "observe 不会自动切换，请手动切换后重启。"
                     )
-                    self._restore_foreground(require_user_active=False)
+                    self._restore_foreground(require_user_active=False, force=True)
                     return 1
-            self._restore_foreground(require_user_active=False)
+            self._restore_foreground(require_user_active=False, force=True)
 
         if not self._health():
             if once:
@@ -1081,7 +1103,7 @@ class ObserveRunner:
             return 0
         finally:
             self._flush_scans()
-            self._restore_foreground(require_user_active=False)
+            self._restore_foreground(require_user_active=False, force=True)
             self.logger.log(
                 "run_finished",
                 reason="stopped" if self._stop.is_set() else "completed",

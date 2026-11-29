@@ -18,6 +18,7 @@ from qqred.adapters.attempt_store import AttemptStore
 from qqred.adapters.jsonl_log import JsonlLogger
 from qqred.adapters.single_instance import AlreadyRunning, acquire
 from qqred.adapters.uia_action import UiaAction
+from qqred.adapters.uia_cache import UiaElementCache
 from qqred.adapters.uia_perception import UiaPerception
 from qqred.adapters.window import set_dpi_awareness
 from qqred.app.coordinator import ObserveRunner
@@ -116,7 +117,8 @@ def main() -> int:
     except OSError as exc:
         print(f"日志目录不可写: {exc}")
         return 2
-    perception = UiaPerception(config)
+    element_cache = UiaElementCache()
+    perception = UiaPerception(config, element_cache)
 
     try:
         store = AttemptStore(Path(config.app.data_dir) / "attempts.sqlite3")
@@ -142,7 +144,7 @@ def main() -> int:
         action: UiaAction | None = None
         grab_runner: GrabRunner | None = None
         if config.app.mode in ("assist", "automatic"):
-            action = UiaAction(config)
+            action = UiaAction(config, element_cache)
             grab_runner = GrabRunner(
                 config,
                 perception,

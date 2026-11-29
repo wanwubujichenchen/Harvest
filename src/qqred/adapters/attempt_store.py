@@ -350,6 +350,9 @@ class AttemptStore:
 
         for row in rows:
             status = row["status"]
+            # 自己发送的红包详情页不参与统计，只保留日志与去重记录。
+            if status == GrabStatus.SELF_PACKET.value:
+                continue
             occurred_at = row["occurred_at"]
             group_name = row["group_name"] or "历史记录"
             group = groups.setdefault(
