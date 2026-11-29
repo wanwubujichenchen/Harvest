@@ -13,6 +13,7 @@ from pathlib import Path
 if __package__ in (None, ""):
     sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+# pyrefly: ignore[missing-import]
 import webview
 
 from qqred import __version__
@@ -127,6 +128,7 @@ def apply_titlebar_theme(hwnd: int) -> None:
 class TrayController:
     def __init__(self, api: DesktopApi, window: webview.Window) -> None:
         # 托盘依赖可选的 pystray：在构造函数内导入，避免模块级 Optional 类型。
+        # pyrefly: ignore[missing-import]
         import pystray
 
         self.api = api
