@@ -195,6 +195,14 @@
       $("previewBadge").classList.remove("hidden");
       appendLine("浏览器预览模式：UI 可操作，但不会连接 QQ 或执行真实领取。");
     }
+    const versionText = boot.version === "preview" ? "预览版" : `v${boot.version}`;
+    const versionInput = $("appVersionText");
+    if (versionInput) {
+      versionInput.value = versionText;
+    }
+    if (boot.version && boot.version !== "preview") {
+      document.title = `Harvest · 收成者 ${versionText}`;
+    }
     refreshEnvironment().then((env) => {
       if (env && env.qq_path && !$("qqPath").value) {
         $("qqPath").value = env.qq_path;

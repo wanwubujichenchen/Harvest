@@ -142,7 +142,7 @@ class TrayController:
         self.icon = pystray.Icon(
             "Harvest",
             app_image(64),
-            "Harvest · 收成者",
+            f"Harvest · 收成者 v{__version__}",
             menu,
         )
         threading.Thread(target=self.icon.run, name="qqred-tray", daemon=True).start()
