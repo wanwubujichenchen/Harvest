@@ -198,6 +198,17 @@ class ConfigTest(unittest.TestCase):
         self.assertTrue(config.ui.exit_prompt_enabled)
         self.assertEqual(config.ui.exit_default_action, "quit")
 
+    def test_packaging_default_config_is_neutral(self) -> None:
+        path = Path(__file__).parents[1] / "packaging" / "config.yaml"
+        config = load_config(path)
+        self.assertNotEqual(config.session.id, "test-group")
+        self.assertEqual(config.platform.qq_path, "")
+        self.assertEqual(config.platform.expected_app_version, "")
+        self.assertEqual(config.ui.layout, "standard")
+        self.assertEqual(config.ui.pacman_mode, "small")
+        self.assertEqual(config.perception.fresh_row_window, 3)
+        self.assertFalse(config.schedule.enabled)
+
     def test_main_mode_requires_target_chat(self) -> None:
         with self.assertRaises(ValidationError):
             SessionConfig(id="x", window_title="QQ", window_mode="main")
