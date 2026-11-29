@@ -1,0 +1,88 @@
+# Harvest 随包默认配置（中性值）。
+# 该文件会被打进 exe，首次运行时复制到 exe 同目录。
+# 不要在此写入本机路径、账号昵称、群名等调试值。
+schema_version: 1
+app:
+  mode: automatic
+  start_paused: false
+  data_dir: data
+  onboarded: false
+platform:
+  adapter: windows_uia
+  process_name: QQ.exe
+  window_class: Chrome_WidgetWin_1
+  qq_path: ''
+  expected_launcher_version: ''
+  expected_app_version: ''
+  require_accessibility_flag: true
+session:
+  id: default
+  window_title: QQ
+  window_mode: independent_windows
+  target_chat: null
+  account_scope: primary
+policy:
+  allowed_types:
+  - normal
+  - lucky
+  skip_self: false
+  cooldown_seconds: 3
+  max_actions_per_hour: 0
+  max_actions_per_day: 0
+  quiet_hours: []
+  candidate_ttl_seconds: 600
+  min_confidence: 0.98
+  # GUI 与定时任务固定为自动模式，点击开始即视为显式启用；该字段仅为 CLI 兼容保留。
+  allow_automatic: true
+perception:
+  poll_interval_ms: 100
+  visible_only: true
+  focus_before_scan: true
+  focus_settle_ms: 1200
+  pause_on_user_active: true
+  fresh_row_window: 3
+  bottom_tolerance_px: 2
+action:
+  activate_timeout_ms: 1000
+  dialog_timeout_ms: 1500
+  result_timeout_ms: 2000
+  max_attempts_per_candidate: 1
+  respect_user_input_ms: 500
+  scroll_to_bottom: true
+  scroll_notches: 5
+  restore_foreground: false
+  focus_hold_seconds: 1
+  auto_focus_idle_ms: 2000
+privacy:
+  save_screenshots_on_failure: false
+  retention_days: 14
+  store_message_text: false
+ui:
+  exit_prompt_enabled: true
+  qq_restart_prompt_enabled: true
+  qq_launch_shortcut: false
+  exit_default_action: quit
+  exit_close_qq: false
+  clear_log_on_run: false
+  repo_url: https://github.com/wanwubujichenchen/Harvest
+  layout: standard
+  config_apply_mode: immediate
+  pacman_mode: small
+logging:
+  dir: ''
+schedule:
+  enabled: false
+  days:
+  - 1
+  - 2
+  - 3
+  - 4
+  - 5
+  - 6
+  - 7
+  ranges: []
+  stop_manual: true
+  run_when_closed: true
+startup:
+  enabled: false
+  launch_qq: true

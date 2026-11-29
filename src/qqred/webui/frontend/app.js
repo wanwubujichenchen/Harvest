@@ -1335,7 +1335,8 @@
     }
   }
 
-  async function copyRepoUrl() {    const repo = ($("repoUrl").value || "").trim();
+  async function copyRepoUrl() {
+    const repo = ($("repoUrl").value || "").trim();
     if (!repo) {
       toast("仓库地址尚未读取", true);
       return;

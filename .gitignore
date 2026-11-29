@@ -19,6 +19,8 @@ venv/
 .env
 *.log
 *.sqlite3
+# 本机运行配置（含路径、昵称、群名），不进入版本库
+config.local.yaml
 
 # IDE / 浏览器预览临时产物
 .trae/

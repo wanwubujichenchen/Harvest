@@ -1,3 +1,5 @@
+# 本地开发配置，供源码运行与单元测试使用，不随包分发。
+# 随包默认值见 packaging/config.yaml，二者不要混用。
 schema_version: 1
 app:
   mode: automatic

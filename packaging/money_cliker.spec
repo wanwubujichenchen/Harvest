@@ -16,7 +16,8 @@ a = Analysis(
     pathex=[str(src_dir)],
     binaries=uia_dlls,
     datas=[
-        (str(project_root / "config.yaml"), "."),
+        # 随包默认配置必须是中性值，不能使用仓库根目录的开发配置。
+        (str(project_root / "packaging" / "config.yaml"), "."),
         (str(frontend_dir), "qqred/webui/frontend"),
     ],
     hiddenimports=["webview", "webview.platforms.winforms", "pystray._win32"],
