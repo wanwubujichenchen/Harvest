@@ -36,8 +36,13 @@ MESSAGE_AREA_CLASS = "chat-msg-area__vlist"
 MESSAGE_LIST_CLASS = "ml-list"
 MESSAGE_ITEM_CLASS = "ml-item"
 CARD_CLASS = "lucky-money__bg"
-# 弹窗浮层宿主：消息区向上第 5 层的容器，快捷搜索从这里开始。
-OVERLAY_SCOPE_CLASS = "container-content"
+# 弹窗宿主：结果弹窗挂在应用主题根下（主题根 > 匿名容器 > q-popup > 弹窗），
+# 不在聊天容器内部，因此必须从主题根开始搜索。
+POPUP_HOST_CLASS = "q-theme-tokens-dark"
+POPUP_HOST_DEPTH = 6
+# 弹窗轮询：常规轮次只查宿主（约 10ms）；全窗搜索每 0.5 秒兜底一次。
+POPUP_POLL_INTERVAL_S = 0.05
+POPUP_FULL_SEARCH_INTERVAL_S = 0.5
 # 自己发送的红包点开后是领取详情页，内部容器与领取结果弹窗不同。
 DETAIL_CONTAINER_CLASS = "detail-container"
 DETAIL_TITLE_TEXT = "领取详情"
@@ -313,7 +318,7 @@ class UiaAction:
             return False
 
     def _overlay_scope(self, window: WindowInfo) -> Any | None:
-        """弹窗浮层宿主；找不到时返回 None，调用方退回全窗搜索。"""
+        """弹窗宿主（应用主题根）；找不到时返回 None，调用方退回全窗搜索。"""
         if self.cache.overlay_resolved(window.hwnd):
             return self.cache.overlay(window.hwnd)
         scope = None
@@ -327,13 +332,13 @@ class UiaAction:
                     max_depth=30,
                 )
             node = area
-            for _ in range(10):
+            for _ in range(12):
                 if node is None:
                     break
                 node = node.GetParentControl()
                 if node is None:
                     break
-                if OVERLAY_SCOPE_CLASS in (node.ClassName or ""):
+                if POPUP_HOST_CLASS in (node.ClassName or ""):
                     scope = node
                     break
         except Exception:
@@ -341,22 +346,41 @@ class UiaAction:
         self.cache.remember_overlay(window.hwnd, scope)
         return scope
 
-    def find_popup(self, window: WindowInfo) -> Any | None:
-        """先查浮层宿主的浅层（弹窗通常挂在这里），未命中再退回全窗搜索。"""
+    def find_popup(
+        self, window: WindowInfo, *, allow_full: bool = True
+    ) -> Any | None:
+        """先查弹窗宿主，未命中时按需退回全窗搜索。"""
         scope = self._overlay_scope(window)
         if scope is not None:
-            found = find_descendant(scope, self._is_popup, max_depth=3)
+            found = find_descendant(scope, self._is_popup, max_depth=POPUP_HOST_DEPTH)
             if found is not None:
                 return found
+        if not allow_full:
+            return None
         return find_descendant(window.control, self._is_popup, max_depth=30)
 
     def wait_result(self, window: WindowInfo, timeout_ms: int) -> Any | None:
+        """等待结果弹窗。
+
+        弹窗出现前每次轮询只查宿主（约 10ms），全窗搜索降级为每 0.5 秒兜底一次，
+        避免空窗期每次轮询都付一次整棵树遍历。
+        """
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
+        next_full = (
+            time.monotonic()
+            if self._overlay_scope(window) is None
+            else time.monotonic() + POPUP_FULL_SEARCH_INTERVAL_S
+        )
         while time.monotonic() < deadline:
-            popup = self.find_popup(window)
+            popup = self.find_popup(window, allow_full=False)
             if popup is not None:
                 return popup
-            time.sleep(0.1)
+            if time.monotonic() >= next_full:
+                popup = self.find_popup(window)
+                if popup is not None:
+                    return popup
+                next_full = time.monotonic() + POPUP_FULL_SEARCH_INTERVAL_S
+            time.sleep(POPUP_POLL_INTERVAL_S)
         return None
 
     @staticmethod

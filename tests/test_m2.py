@@ -490,6 +490,71 @@ class FakeAction:
         return True
 
 
+class PopupSearchTest(unittest.TestCase):
+    """弹窗搜索作用域：结果弹窗挂在主题根下，而不是聊天容器内部。"""
+
+    class _Node:
+        def __init__(self, class_name: str = "", children=(), parent=None) -> None:
+            self.ClassName = class_name
+            self.Name = ""
+            self.ControlTypeName = "GroupControl"
+            self._children = list(children)
+            self._parent = parent
+            for child in self._children:
+                child._parent = self
+
+        def GetChildren(self):
+            return list(self._children)
+
+        def GetParentControl(self):
+            return self._parent
+
+    def _action(self):
+        from qqred.adapters.uia_action import UiaAction
+
+        return UiaAction(Config(session=SessionConfig(window_title="测试群")))
+
+    def test_overlay_scope_resolves_theme_root(self) -> None:
+        theme = self._Node("q-theme-tokens-dark acrylic")
+        wrapper = self._Node("", parent=theme)
+        chat = self._Node("chat-container", parent=wrapper)
+        area = self._Node("chat-msg-area__vlist", parent=chat)
+        action = self._action()
+        action.cache.remember_containers(WINDOW.hwnd, area, None)
+        self.assertIs(action._overlay_scope(WINDOW), theme)
+
+    def test_scoped_search_finds_popup_under_theme_root(self) -> None:
+        popup = self._Node("send-lucky-money-dialog q-popup__main")
+        q_popup = self._Node("q-popup", [popup])
+        wrapper = self._Node("", [q_popup])
+        theme = self._Node("q-theme-tokens-dark", [wrapper])
+        action = self._action()
+        action.cache.remember_overlay(WINDOW.hwnd, theme)
+        # allow_full=False 时不应触碰 window.control（这里为 None）
+        self.assertIs(action.find_popup(WINDOW, allow_full=False), popup)
+
+    def test_wait_result_skips_full_search_during_early_polls(self) -> None:
+        action = self._action()
+        action._overlay_scope = lambda window: object()  # type: ignore[method-assign]
+        calls: list[bool] = []
+        action.find_popup = lambda window, allow_full=True: (  # type: ignore[method-assign]
+            calls.append(allow_full) or None
+        )
+        self.assertIsNone(action.wait_result(WINDOW, 200))
+        self.assertTrue(calls)
+        self.assertNotIn(True, calls, "宿主存在时早期轮询不应触发全窗搜索")
+
+    def test_wait_result_falls_back_when_host_missing(self) -> None:
+        action = self._action()
+        action._overlay_scope = lambda window: None  # type: ignore[method-assign]
+        calls: list[bool] = []
+        action.find_popup = lambda window, allow_full=True: (  # type: ignore[method-assign]
+            calls.append(allow_full) or None
+        )
+        self.assertIsNone(action.wait_result(WINDOW, 120))
+        self.assertIn(True, calls, "宿主缺失时应立即做全窗兜底")
+
+
 class AuditFailureTest(unittest.TestCase):
     def _runner(self, store: FakeStore, action: FakeAction, logger: FakeLogger):
         config = Config(session=SessionConfig(window_title="测试群"))
