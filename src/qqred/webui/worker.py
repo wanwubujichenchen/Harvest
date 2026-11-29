@@ -8,6 +8,7 @@ import uuid
 from pathlib import Path
 from typing import Any, Callable
 
+# pyrefly: ignore[missing-import]
 import comtypes
 
 from qqred.adapters.attempt_store import AttemptStore
@@ -55,7 +56,7 @@ class RunnerThread(threading.Thread):
 
     def wait_paused(self, timeout: float) -> bool:
         runner = self._runner
-        return bool(runner is not None and runner.wait_paused(timeout))
+        return runner is not None and runner.wait_paused(timeout)
 
     def resume(self) -> None:
         runner = self._runner
