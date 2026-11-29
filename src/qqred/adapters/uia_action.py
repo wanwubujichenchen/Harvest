@@ -9,6 +9,7 @@ from ctypes import wintypes
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
+# pyrefly: ignore[missing-import]
 import uiautomation as auto
 
 from qqred.adapters.uia_cache import UiaElementCache
