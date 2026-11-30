@@ -142,6 +142,7 @@ class DesktopApi:
             "success_count": 0,
             "amount": "0.00",
             "last_error": None,
+            "notice": None,
             "pending_approval": None,
             "groups": [],
             "window_status": {},
@@ -642,6 +643,7 @@ class DesktopApi:
                 success_count=0,
                 amount="0.00",
                 last_error=None,
+                notice=None,
                 pending_approval=None,
                 groups=[],
                 run_id=None,
@@ -1161,6 +1163,19 @@ class DesktopApi:
                     pass
             self._state["success_count"] = self._stats_count
             self._state["amount"] = f"{self._stats_amount:.2f}"
+            self._state["notice"] = None
+        elif event == "renderer_slow":
+            self._state["notice"] = (
+                f"QQ 响应变慢（Invoke {record.get('invoke_ms')}ms，正常约 500ms），"
+                "建议重启 QQ"
+            )
+        elif event == "run_degraded":
+            self._state["last_error"] = (
+                f"已停止自动领取（{record.get('reason')}），仍在监测；"
+                "该红包状态明确后自动恢复"
+            )
+        elif event == "action_block_resolved":
+            self._state["last_error"] = None
         elif event in ("run_finished", "runner_exit"):
             self._state["running"] = False
             self._state["pending_approval"] = None

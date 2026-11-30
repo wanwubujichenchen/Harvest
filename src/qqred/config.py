@@ -152,14 +152,14 @@ class PerceptionConfig(BaseModel):
 class ActionConfig(BaseModel):
     activate_timeout_ms: int = 1000
     dialog_timeout_ms: int = 1500
-    result_timeout_ms: int = 2000
+    result_ready_timeout_ms: int = 600
     max_attempts_per_candidate: int = 1
     respect_user_input_ms: int = 500
     scroll_to_bottom: bool = False
     scroll_notches: int = 5
     restore_foreground: bool = False
     focus_hold_seconds: int = 1
-    auto_focus_idle_ms: int = 2000
+    auto_focus_idle_ms: int = 500
 
     @field_validator("focus_hold_seconds", "auto_focus_idle_ms")
     @classmethod
@@ -175,7 +175,9 @@ class ActionConfig(BaseModel):
             raise ValueError("scroll_notches 必须为正")
         return value
 
-    @field_validator("activate_timeout_ms", "dialog_timeout_ms", "result_timeout_ms")
+    @field_validator(
+        "activate_timeout_ms", "dialog_timeout_ms", "result_ready_timeout_ms"
+    )
     @classmethod
     def _positive_timeout(cls, value: int) -> int:
         if value <= 0:

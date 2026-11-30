@@ -43,14 +43,14 @@ perception:
 action:
   activate_timeout_ms: 1000
   dialog_timeout_ms: 1500
-  result_timeout_ms: 2000
+  result_ready_timeout_ms: 600
   max_attempts_per_candidate: 1
   respect_user_input_ms: 500
   scroll_to_bottom: true
   scroll_notches: 5
   restore_foreground: false
   focus_hold_seconds: 1
-  auto_focus_idle_ms: 2000
+  auto_focus_idle_ms: 500
 privacy:
   save_screenshots_on_failure: false
   retention_days: 14

@@ -1835,10 +1835,11 @@
   function updateState(snapshot) {
     if (!snapshot) return;
     const running = Boolean(snapshot.running);
-    const hasError = Boolean(snapshot.last_error);
+    const notice = snapshot.notice || snapshot.last_error;
+    const hasError = Boolean(notice);
 
     $("stateText").textContent = running ? "运行中" : hasError ? "已停止" : "未运行";
-    $("errorText").textContent = snapshot.last_error || "";
+    $("errorText").textContent = notice || "";
     $("scanText").textContent = snapshot.scan_group || "-";
     $("scanText").dataset.fullName = snapshot.scan_group || "";
     $("statsText").textContent = `${snapshot.success_count || 0} 次 / ${snapshot.amount || "0.00"} 元`;
@@ -3548,6 +3549,7 @@
         success_count: 0,
         amount: "0.00",
         last_error: null,
+        notice: null,
         pending_approval: runtime.pending,
         groups: runtime.groups,
         window_status: {
@@ -3889,14 +3891,14 @@
       action: {
         activate_timeout_ms: 1000,
         dialog_timeout_ms: 1500,
-        result_timeout_ms: 2000,
+        result_ready_timeout_ms: 600,
         max_attempts_per_candidate: 1,
         respect_user_input_ms: 500,
         scroll_to_bottom: true,
         scroll_notches: 5,
         restore_foreground: false,
         focus_hold_seconds: 1,
-        auto_focus_idle_ms: 2000,
+        auto_focus_idle_ms: 500,
       },
       privacy: {
         save_screenshots_on_failure: false,

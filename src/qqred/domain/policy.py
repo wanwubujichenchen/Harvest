@@ -8,7 +8,7 @@ from collections import deque
 from dataclasses import dataclass
 from datetime import datetime
 
-from qqred.domain.models import CardState, CardType, Rect
+from qqred.domain.models import CardState, CardType, GrabStatus, Rect
 
 TYPE_LABELS: dict[str, CardType] = {
     "普通红包": CardType.NORMAL,
@@ -89,6 +89,21 @@ def rect_visible(rect: Rect | None, viewport: Rect | None) -> bool:
     left, top, right, bottom = rect
     vleft, vtop, vright, vbottom = viewport
     return left < vright and right > vleft and top < vbottom and bottom > vtop
+
+
+def status_from_card_state(state: CardState | None) -> GrabStatus | None:
+    """把点击后的卡片状态映射为领取结论。
+
+    卡片 Name 是点击后的结构事实，比弹窗文案稳定：文案读不懂时用它兜底，
+    避免“已经被别人抢光”被当成未知状态而中断运行。
+    """
+    if state is CardState.OPENED:
+        return GrabStatus.ALREADY_TAKEN
+    if state is CardState.FINISHED:
+        return GrabStatus.FINISHED
+    if state is CardState.EXPIRED:
+        return GrabStatus.EXPIRED
+    return None
 
 
 def candidate_confidence(

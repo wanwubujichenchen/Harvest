@@ -30,7 +30,12 @@ from qqred.app.grab import GrabRunner
 from qqred.app.qq import has_accessibility_flag, qq_processes
 from qqred.config import Config
 from qqred.domain.models import Candidate, CardState, CardType, PerceptionError, ScanResult
-from qqred.domain.policy import ActionBudget, is_recent_row, should_skip_self
+from qqred.domain.policy import (
+    ActionBudget,
+    is_recent_row,
+    should_skip_self,
+    status_from_card_state,
+)
 
 # 群窗口集合的刷新间隔；窗口拖出/关闭最多滞后该时长被发现。
 _WINDOW_REFRESH_INTERVAL_S = 2.0
@@ -149,6 +154,12 @@ class ObserveRunner:
         self._self_input_at = -999.0
         self._declined: set[str] = set()
         self._attempt_skipped: set[str] = set()
+        # 领取结果不明确时只停止发动作，继续监测；卡片状态明确后自动恢复。
+        self._actions_blocked: str | None = None
+        self._blocked_candidate: Candidate | None = None
+        self._block_next_probe = 0.0
+        self._block_probe_deadline = 0.0
+        self._exit_reason: str | None = None
         self.approved_keys = approved_keys or set()
         self.non_interactive = non_interactive
         self.action_budget = (
@@ -191,6 +202,14 @@ class ObserveRunner:
 
     def _report(self, message: str = "") -> None:
         self._reporter(message)
+
+    def _finish_reason(self) -> str:
+        """运行终态原因；安全降级与审计失败不能被记成 completed。"""
+        if self._exit_reason:
+            return self._exit_reason
+        if self._stop.is_set():
+            return "stopped"
+        return "completed"
 
     def _sleep(self, seconds: float) -> None:
         self._stop.wait(max(0.0, seconds))
@@ -504,12 +523,96 @@ class ObserveRunner:
         if was_minimized and not is_minimized(window.hwnd):
             minimize_window(window.hwnd)
 
+    def _block_actions(self, candidate: Candidate) -> None:
+        """领取结果不明确：只停止发动作，继续监测，不结束运行。"""
+        if self.grab_runner is not None:
+            # 降级期间不再发动作，把可能残留的结果弹窗关掉，避免遮住列表。
+            self.grab_runner.flush_pending_close()
+        reason = (
+            self.grab_runner.last_block_reason
+            if self.grab_runner is not None
+            else None
+        ) or "grab_unsafe"
+        now = time.monotonic()
+        self._actions_blocked = reason
+        self._blocked_candidate = candidate
+        self._block_next_probe = now + 1.0
+        self._block_probe_deadline = now + 10.0
+        self.logger.log(
+            "run_degraded",
+            reason=reason,
+            message_key=candidate.message_key,
+            group_name=candidate.group_name,
+            note="已停止自动领取，继续监测；该候选卡片状态明确后自动恢复",
+        )
+        self._report(
+            f"[降级] 本次领取结果不明确（{reason}），已停止发动作并继续监测；"
+            "该红包状态明确后自动恢复。"
+        )
+
+    def _resolve_blocked(self, result: ScanResult) -> None:
+        """用卡片状态解除降级；卡片状态是结构事实，不是猜测。"""
+        if self._actions_blocked is None or self._blocked_candidate is None:
+            return
+        key = self._blocked_candidate.message_key
+        for candidate in result.candidates:
+            if candidate.message_key == key:
+                self._resolve_blocked_state(candidate.state, candidate)
+                return
+        # 候选已经滚出“最近几行”窗口，直接按行回读一次；限频并限时。
+        now = time.monotonic()
+        if self.action is None or self.window is None:
+            return
+        if now < self._block_next_probe or now > self._block_probe_deadline:
+            return
+        self._block_next_probe = now + 2.0
+        state = self.action.card_state(self.window, self._blocked_candidate)
+        self._resolve_blocked_state(state, self._blocked_candidate)
+
+    def _resolve_blocked_state(
+        self, state: CardState | None, candidate: Candidate
+    ) -> None:
+        status = status_from_card_state(state)
+        if status is None:
+            return
+        if self.grab_runner is not None:
+            try:
+                self.grab_runner.store.finish(
+                    candidate.message_key,
+                    status,
+                    error="resolved_by_card_state",
+                )
+            except (sqlite3.Error, OSError) as exc:
+                self.logger.log(
+                    "store_failed",
+                    stage="resolve_blocked",
+                    message_key=candidate.message_key,
+                    message=str(exc),
+                )
+        self.logger.log(
+            "action_block_resolved",
+            message_key=candidate.message_key,
+            state=state.value,
+            status=status.value,
+            reason=self._actions_blocked,
+            group_name=candidate.group_name,
+        )
+        self._report(
+            f"[恢复] 该红包卡片状态为 {state.value}，继续自动领取。"
+        )
+        self._actions_blocked = None
+        self._blocked_candidate = None
+
     def _process_candidates(
         self, window: WindowInfo, result: ScanResult
     ) -> int | None:
         """处理一个窗口的候选；返回非 None 表示运行器应立即退出。"""
         self.window = window
+        self._resolve_blocked(result)
         for candidate in result.candidates:
+            if self._actions_blocked is not None:
+                # 已降级：保留监测，不再发动作。
+                break
             if should_skip_self(
                 candidate.sender,
                 self.config.session.self_name,
@@ -543,6 +646,7 @@ class ObserveRunner:
                         group_name=candidate.group_name,
                     )
                     self._report(f"[暂停] 尝试记录读取失败: {exc}")
+                    self._exit_reason = "audit_unavailable"
                     return 1
                 if already_attempted:
                     if candidate.message_key not in self._attempt_skipped:
@@ -571,14 +675,8 @@ class ObserveRunner:
                     window, candidate, force_focus=False
                 ):
                     self._after_grab(window, was_minimized)
-                    self.logger.log(
-                        "run_paused",
-                        reason="grab_unsafe",
-                        message_key=candidate.message_key,
-                        group_name=candidate.group_name,
-                    )
-                    self._report("已暂停：领取结果不明确，请人工核对后再启动。")
-                    return 1
+                    self._block_actions(candidate)
+                    continue
                 self._after_grab(window, was_minimized)
                 continue
 
@@ -598,14 +696,8 @@ class ObserveRunner:
                 was_minimized = is_minimized(window.hwnd)
                 if not self.grab_runner.grab(window, candidate):
                     self._after_grab(window, was_minimized)
-                    self.logger.log(
-                        "run_paused",
-                        reason="grab_unsafe",
-                        message_key=candidate.message_key,
-                        group_name=candidate.group_name,
-                    )
-                    self._report("已暂停：领取结果不明确，请人工核对后再启动。")
-                    return 1
+                    self._block_actions(candidate)
+                    continue
                 self._after_grab(window, was_minimized)
         return None
 
@@ -707,6 +799,7 @@ class ObserveRunner:
                     break
                 if self.config.app.mode == "automatic" and self.logger.failed:
                     self._report("[自动] 审计日志不可写，已停止自动动作。")
+                    self._exit_reason = "log_unavailable"
                     return 1
                 qq_issue = self._check_qq_status()
                 if qq_issue:
@@ -793,10 +886,13 @@ class ObserveRunner:
             return 0
         finally:
             self._flush_scans()
+            if self.grab_runner is not None:
+                # 退出前把未确认关闭的结果弹窗处理掉，不把弹窗留给用户。
+                self.grab_runner.flush_pending_close()
             self._restore_foreground(require_user_active=False, force=True)
             self.logger.log(
                 "run_finished",
-                reason="stopped" if self._stop.is_set() else "completed",
+                reason=self._finish_reason(),
             )
         return 0
 
@@ -1010,6 +1106,7 @@ class ObserveRunner:
                     break
                 if self.config.app.mode == "automatic" and self.logger.failed:
                     self._report("[自动] 审计日志不可写，已停止自动动作。")
+                    self._exit_reason = "log_unavailable"
                     return 1
                 qq_issue = self._check_qq_status()
                 if qq_issue:
@@ -1103,10 +1200,13 @@ class ObserveRunner:
             return 0
         finally:
             self._flush_scans()
+            if self.grab_runner is not None:
+                # 退出前把未确认关闭的结果弹窗处理掉，不把弹窗留给用户。
+                self.grab_runner.flush_pending_close()
             self._restore_foreground(require_user_active=False, force=True)
             self.logger.log(
                 "run_finished",
-                reason="stopped" if self._stop.is_set() else "completed",
+                reason=self._finish_reason(),
             )
 
         return 0

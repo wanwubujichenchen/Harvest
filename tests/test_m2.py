@@ -4,6 +4,7 @@ import sqlite3
 import tempfile
 import time
 import unittest
+from dataclasses import replace
 from datetime import datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
@@ -23,6 +24,7 @@ from qqred.domain.models import (
     GrabResult,
     GrabStatus,
     HealthReport,
+    ScanResult,
 )
 from qqred.domain.policy import ActionBudget, in_quiet_hours
 
@@ -42,6 +44,28 @@ class ResultParsingTest(unittest.TestCase):
         self.assertEqual(
             classify_result("手慢了，红包已被领完"), GrabStatus.FINISHED
         )
+
+    def test_classify_finished_lucky_variants(self) -> None:
+        """拼手气红包的“抢光/抢完/派完/领完啦”必须归为已领完，不能落到 unknown。"""
+        for text in (
+            "红包已被抢完",
+            "红包已被抢光",
+            "手慢了，红包派完了",
+            "来晚了，红包派完了",
+            "该红包已抢光",
+            "红包领完了",
+            # 2026-11-30 实测的真实措辞
+            "来晚一步，领完啦",
+            "领完啦",
+            "拉毗已称帝 | 发的拼手气红包 | 来晚一步，领完啦 | 查看领取详情",
+        ):
+            self.assertEqual(
+                classify_result(text), GrabStatus.FINISHED, text
+            )
+
+    def test_classify_already_taken(self) -> None:
+        self.assertEqual(classify_result("已被领取"), GrabStatus.ALREADY_TAKEN)
+        self.assertEqual(classify_result("已领取"), GrabStatus.ALREADY_TAKEN)
 
     def test_classify_expired(self) -> None:
         self.assertEqual(classify_result("该红包已过期"), GrabStatus.EXPIRED)
@@ -88,8 +112,49 @@ class ReadResultDiagnosticsTest(unittest.TestCase):
         self.assertFalse(result.has_price)
         self.assertFalse(result.has_status)
         self.assertEqual(result.text_count, 2)
-        self.assertEqual(result.status, GrabStatus.UNKNOWN)
+        self.assertEqual(result.status, GrabStatus.FINISHED)
         self.assertEqual(result.raw_text, "红包已被抢完 | 查看记录")
+
+    def test_unrelated_popup_text_stays_unknown(self) -> None:
+        popup = self._Node(
+            "q-popup__main",
+            control_type="PaneControl",
+            children=[
+                self._Node(name="恭喜发财"),
+                self._Node(name="查看记录", control_type="ButtonControl"),
+            ],
+        )
+        result = self._action().read_result(popup, timeout_ms=1)
+        self.assertEqual(result.status, GrabStatus.UNKNOWN)
+        self.assertEqual(result.text_count, 2)
+
+    def test_detail_view_detected_after_animation_settles(self) -> None:
+        """弹窗先出现、详情容器稍后渲染；就绪等待必须把它认出来。"""
+        container = self._Node(
+            "container",
+            control_type="PaneControl",
+            children=[self._Node("detail-container", control_type="PaneControl")],
+        )
+
+        class LateDetailPopup(self._Node):
+            def __init__(self, child) -> None:
+                super().__init__(
+                    "send-lucky-money-dialog", control_type="PaneControl"
+                )
+                self._child = child
+                self.calls = 0
+
+            def GetChildren(self):
+                self.calls += 1
+                if self.calls < 2:
+                    return []
+                return [self._child]
+
+        result = self._action().read_result(
+            LateDetailPopup(container), timeout_ms=600
+        )
+        self.assertTrue(result.detail_view)
+        self.assertEqual(result.status, GrabStatus.SELF_PACKET)
 
     def test_records_present_fields(self) -> None:
         price = self._Node(
@@ -109,6 +174,25 @@ class ReadResultDiagnosticsTest(unittest.TestCase):
         self.assertTrue(result.has_status)
         self.assertEqual(result.amount, Decimal("0.02"))
         self.assertEqual(result.status, GrabStatus.SUCCESS)
+
+    def test_failure_popup_returns_before_ready_timeout(self) -> None:
+        """失败弹窗没有字段，命中已知文案应立即返回，不等满就绪超时。"""
+        popup = self._Node(
+            "send-lucky-money-dialog q-popup__main fade-inside-enter-active",
+            control_type="PaneControl",
+            children=[
+                self._Node(name="拉毗已称帝"),
+                self._Node(name="发的拼手气红包"),
+                self._Node(name="来晚一步，领完啦"),
+                self._Node(name="查看领取详情", control_type="ButtonControl"),
+            ],
+        )
+        started = time.monotonic()
+        result = self._action().read_result(popup, timeout_ms=600)
+        elapsed = time.monotonic() - started
+        self.assertEqual(result.status, GrabStatus.FINISHED)
+        self.assertLess(elapsed, 0.3, f"应在首个文本轮次返回，实际 {elapsed:.2f}s")
+        self.assertEqual(result.text_count, 4)
 
     def test_detail_view_returns_without_waiting(self) -> None:
         popup = self._Node(
@@ -178,7 +262,7 @@ class SelfPacketDetailTest(unittest.TestCase):
             popup_class="send-lucky-money-dialog q-popup__main",
             detail_view=True,
         )
-        action.close = lambda window, popup: close_ok  # type: ignore[method-assign]
+        action.close = lambda window, popup, wait=True: close_ok  # type: ignore[method-assign]
         return action
 
     def test_detail_view_closes_and_continues(self) -> None:
@@ -199,6 +283,206 @@ class SelfPacketDetailTest(unittest.TestCase):
         event = dict(logger.events)["grab_detail_view"]
         self.assertFalse(event["closed"])
         self.assertEqual(store.finished[0][1], GrabStatus.SELF_PACKET)
+        self.assertEqual(runner.last_block_reason, "detail_close_failed")
+
+
+class CardStateGroundTruthTest(unittest.TestCase):
+    """弹窗文案读不懂时，用点击后的卡片状态定性，避免误判成 unknown。"""
+
+    def _runner(self, action: FakeAction, store: FakeStore, logger: FakeLogger):
+        config = Config(session=SessionConfig(window_title="测试群"))
+        return GrabRunner(config, FakePerception(), action, store, logger)
+
+    def _unknown_action(self, state: CardState | None) -> FakeAction:
+        action = FakeAction()
+        action.result = GrabResult(
+            status=GrabStatus.UNKNOWN,
+            amount=None,
+            raw_text="恭喜发财 | 查看记录",
+            latency_ms=0,
+            popup_class="send-lucky-money-dialog q-popup__main",
+            text_count=2,
+        )
+        action.state = state
+        return action
+
+    def test_finished_card_turns_unknown_into_continue(self) -> None:
+        """2026-11-30 14:07 事件回放：弹窗无 price/save-word（4 个文本节点、
+        入场动画中），旧逻辑判 unknown 并结束运行；卡片状态为“已被领完”时
+        应记 finished 并继续。"""
+        store = FakeStore()
+        logger = FakeLogger()
+        runner = self._runner(
+            self._unknown_action(CardState.FINISHED), store, logger
+        )
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        self.assertIsNone(runner.last_block_reason)
+        self.assertEqual(store.finished[0][1], GrabStatus.FINISHED)
+        self.assertEqual(store.finished[0][2]["error"], "card_state_finished")
+        event = dict(logger.events)["grab_result"]
+        self.assertEqual(event["status"], "unknown")
+        self.assertEqual(event["final_status"], "finished")
+        self.assertEqual(event["card_state"], "finished")
+        for key in ("invoke_ms", "popup_ms", "read_ms"):
+            self.assertIn(key, event)
+
+    def test_unopened_card_keeps_blocking(self) -> None:
+        store = FakeStore()
+        runner = self._runner(
+            self._unknown_action(CardState.UNOPENED), store, FakeLogger()
+        )
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(runner.last_block_reason, "unknown_unresolved")
+        self.assertEqual(store.finished[0][1], GrabStatus.UNKNOWN)
+
+    def test_missing_popup_with_finished_card_continues(self) -> None:
+        action = FakeAction()
+        action.wait_result = lambda window, timeout_ms: None  # type: ignore[method-assign]
+        action.state = CardState.FINISHED
+        store = FakeStore()
+        runner = self._runner(action, store, FakeLogger())
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(store.finished[0][1], GrabStatus.FINISHED)
+        self.assertEqual(store.finished[0][2]["error"], "card_state_finished")
+
+    def test_missing_popup_with_opened_card_blocks_for_amount(self) -> None:
+        action = FakeAction()
+        action.wait_result = lambda window, timeout_ms: None  # type: ignore[method-assign]
+        action.state = CardState.OPENED
+        store = FakeStore()
+        runner = self._runner(action, store, FakeLogger())
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(store.finished[0][1], GrabStatus.UNKNOWN)
+        self.assertEqual(runner.last_block_reason, "result_timeout_but_opened")
+
+
+class DeferredCloseTest(unittest.TestCase):
+    """关闭弹窗只发动作、不等消失；下一次动作前兜底确认。"""
+
+    def _runner(self, action: FakeAction):
+        config = Config(session=SessionConfig(window_title="测试群"))
+        return GrabRunner(
+            config, FakePerception(), action, FakeStore(), FakeLogger()
+        )
+
+    def test_success_defers_close(self) -> None:
+        action = FakeAction()
+        runner = self._runner(action)
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(action.close_calls, [False], "领取路径不应等待弹窗消失")
+        self.assertIsNotNone(runner._pending_close)
+
+    def test_flush_skips_close_when_popup_gone(self) -> None:
+        action = FakeAction()
+        runner = self._runner(action)
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        action.popup_present = False
+        self.assertTrue(runner.flush_pending_close())
+        self.assertEqual(action.close_calls, [False], "弹窗已消失时不应重复关闭")
+        self.assertIsNone(runner._pending_close)
+
+    def test_flush_recloses_when_popup_remains(self) -> None:
+        action = FakeAction()
+        runner = self._runner(action)
+        self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        action.popup_present = True
+        self.assertTrue(runner.flush_pending_close())
+        self.assertEqual(action.close_calls, [False, True])
+        self.assertIsNone(runner._pending_close)
+
+    def test_stuck_popup_blocks_actions(self) -> None:
+        action = FakeAction()
+        action.popup_present = True
+        action.close = lambda window, popup, wait=True: False  # type: ignore[method-assign]
+        runner = self._runner(action)
+        runner._pending_close = (WINDOW, object())
+        self.assertFalse(runner.grab(WINDOW, make_candidate()))
+        self.assertEqual(runner.last_block_reason, "popup_stuck")
+        self.assertEqual(action.invokes, 0, "弹窗关不掉时不得发点击")
+
+
+class SlowRendererTest(unittest.TestCase):
+    """Invoke 明显超出基线时记警告，但流程继续。"""
+
+    def test_slow_invoke_logs_warning(self) -> None:
+        action = FakeAction()
+        logger = FakeLogger()
+        config = Config(session=SessionConfig(window_title="测试群"))
+        runner = GrabRunner(
+            config, FakePerception(), action, FakeStore(), logger
+        )
+        with mock.patch("qqred.app.grab.SLOW_INVOKE_MS", 0):
+            self.assertTrue(runner.grab(WINDOW, make_candidate()))
+        events = [event for event, _ in logger.events]
+        self.assertIn("renderer_slow", events)
+        payload = dict(logger.events)["renderer_slow"]
+        self.assertIn("invoke_ms", payload)
+        self.assertEqual(payload["threshold_ms"], 0)
+        self.assertEqual(action.invokes, 1)
+
+
+class ActionBlockTest(unittest.TestCase):
+    """领取结果不明确时只停止发动作，运行不结束，状态明确后自动恢复。"""
+
+    class _GrabRunner:
+        def __init__(self) -> None:
+            self.last_block_reason = "unknown_unresolved"
+            self.store = FakeStore()
+            self.flushed = 0
+
+        def flush_pending_close(self) -> bool:
+            self.flushed += 1
+            return True
+
+    def _runner(self, logger: FakeLogger):
+        from qqred.app.coordinator import ObserveRunner
+
+        config = Config(session=SessionConfig(window_title="测试群"))
+        runner = ObserveRunner(config, FakePerception(), logger, "run")
+        runner.grab_runner = self._GrabRunner()  # type: ignore[assignment]
+        return runner
+
+    def test_block_then_resolve_by_card_state(self) -> None:
+        logger = FakeLogger()
+        runner = self._runner(logger)
+        candidate = make_candidate()
+        runner._block_actions(candidate)
+        self.assertEqual(runner._actions_blocked, "unknown_unresolved")
+        self.assertIn("run_degraded", [event for event, _ in logger.events])
+
+        resolved = replace(candidate, state=CardState.FINISHED)
+        scan = ScanResult(
+            candidates=[resolved],
+            rows=1,
+            visible_rows=1,
+            viewport=(0, 0, 10, 10),
+            at_bottom=True,
+            elapsed_ms=1.0,
+        )
+        runner._resolve_blocked(scan)
+        self.assertIsNone(runner._actions_blocked)
+        self.assertIn(
+            "action_block_resolved", [event for event, _ in logger.events]
+        )
+        finished = runner.grab_runner.store.finished
+        self.assertEqual(finished[0][1], GrabStatus.FINISHED)
+        self.assertEqual(finished[0][2]["error"], "resolved_by_card_state")
+
+    def test_block_survives_unresolved_scan(self) -> None:
+        logger = FakeLogger()
+        runner = self._runner(logger)
+        candidate = make_candidate()
+        runner._block_actions(candidate)
+        scan = ScanResult(
+            candidates=[candidate],
+            rows=1,
+            visible_rows=1,
+            viewport=(0, 0, 10, 10),
+            at_bottom=True,
+            elapsed_ms=1.0,
+        )
+        runner._resolve_blocked(scan)
+        self.assertEqual(runner._actions_blocked, "unknown_unresolved")
 
 
 class AttemptStoreTest(unittest.TestCase):
@@ -470,6 +754,9 @@ class FakePerception:
 class FakeAction:
     def __init__(self) -> None:
         self.invokes = 0
+        self.state: CardState | None = None
+        self.popup_present = False
+        self.close_calls: list[bool] = []
         self.result = GrabResult(
             status=GrabStatus.SUCCESS,
             amount=Decimal("0.01"),
@@ -486,7 +773,14 @@ class FakeAction:
     def read_result(self, popup, timeout_ms: int) -> GrabResult:
         return self.result
 
-    def close(self, window: WindowInfo, popup) -> bool:
+    def card_state(self, window: WindowInfo, candidate: Candidate):
+        return self.state
+
+    def find_popup(self, window: WindowInfo, allow_full: bool = True):
+        return object() if self.popup_present else None
+
+    def close(self, window: WindowInfo, popup, wait: bool = True) -> bool:
+        self.close_calls.append(wait)
         return True
 
 
@@ -595,7 +889,7 @@ class AuditFailureTest(unittest.TestCase):
 class CloseFailureReportingTest(unittest.TestCase):
     def test_close_failure_still_reports_success_result(self) -> None:
         action = FakeAction()
-        action.close = lambda window, popup: False  # type: ignore[method-assign]
+        action.close = lambda window, popup, wait=True: False  # type: ignore[method-assign]
         logger = FakeLogger()
         store = FakeStore()
         config = Config(session=SessionConfig(window_title="测试群"))

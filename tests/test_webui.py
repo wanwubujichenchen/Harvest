@@ -125,6 +125,19 @@ class WebuiApiTest(unittest.TestCase):
         self.assertEqual(pending["id"], "req-1")
         self.assertEqual(pending["candidate"]["title"], "恭喜发财")
 
+    def test_renderer_slow_sets_notice_and_success_clears_it(self) -> None:
+        self.api._push_event({"event": "run_started", "mode": "automatic"})
+        self.api._push_event({"event": "renderer_slow", "invoke_ms": 2571})
+        state = self.api.poll(0, 0)["state"]
+        self.assertTrue(state["running"], "变慢只是告警，运行不应停止")
+        self.assertIn("2571", state["notice"])
+
+        self.api._push_event(
+            {"event": "grab_finished", "status": "success", "amount": "0.01"}
+        )
+        state = self.api.poll(0, 0)["state"]
+        self.assertIsNone(state["notice"])
+
     def test_qq_missing_event_stops_state(self) -> None:
         self.api._push_event({"event": "run_started", "mode": "automatic"})
         self.api._push_event({"event": "qq_missing", "pids": []})

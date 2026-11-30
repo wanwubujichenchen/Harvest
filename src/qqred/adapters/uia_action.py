@@ -44,6 +44,9 @@ POPUP_HOST_DEPTH = 6
 # 弹窗轮询：常规轮次只查宿主（约 10ms）；全窗搜索每 0.5 秒兜底一次。
 POPUP_POLL_INTERVAL_S = 0.05
 POPUP_FULL_SEARCH_INTERVAL_S = 0.5
+# 弹窗元素先出现、内部容器后渲染（入场动画期间类名带 enter-from），
+# 读取结果前先等就绪，避免把动画中的空弹窗当成“无法归类”。
+POPUP_READY_POLL_INTERVAL_S = 0.05
 # 自己发送的红包点开后是领取详情页，内部容器与领取结果弹窗不同。
 DETAIL_CONTAINER_CLASS = "detail-container"
 DETAIL_TITLE_TEXT = "领取详情"
@@ -51,6 +54,19 @@ POPUP_CLASSES = ("send-lucky-money-dialog", "q-popup__main")
 CLOSE_ICON_CLASS = "lucky-money-close-icon"
 PRICE_CLASS = "price"
 STATUS_CLASS = "save-word"
+
+# 红包“已被抢光/派完”这一类文案。2026-11-30 实测拼手气红包的真实措辞是
+# “来晚一步，领完啦”（尾字是“啦”不是“了”），所以用“领完”做词根，
+# 避免再按整句穷举。
+EXHAUSTED_MARKERS = (
+    "手慢了",
+    "来晚一步",
+    "领完",
+    "抢光",
+    "抢完",
+    "派完",
+)
+TAKEN_MARKERS = ("已被领取", "已领取")
 
 _AMOUNT = re.compile(r"(\d+(?:\.\d{1,2})?)")
 
@@ -110,9 +126,9 @@ def classify_result(text: str | None) -> GrabStatus:
     value = text or ""
     if any(marker in value for marker in ("已存入", "余额", "领取成功")):
         return GrabStatus.SUCCESS
-    if any(marker in value for marker in ("已领完", "手慢了", "已被领完")):
+    if any(marker in value for marker in EXHAUSTED_MARKERS):
         return GrabStatus.FINISHED
-    if "已领取" in value:
+    if any(marker in value for marker in TAKEN_MARKERS):
         return GrabStatus.ALREADY_TAKEN
     if "已过期" in value:
         return GrabStatus.EXPIRED
@@ -409,24 +425,35 @@ class UiaAction:
         )
         return found is not None
 
-    def read_result(self, popup: Any, timeout_ms: int = 2000) -> GrabResult:
+    def read_result(self, popup: Any, timeout_ms: int = 600) -> GrabResult:
+        """读取结果弹窗。
+
+        弹窗元素先于内部容器出现（入场动画期间类名带 ``enter-from``），因此先等
+        “就绪”——详情页容器、金额或状态文本任一出现——再一次性分类。失败弹窗本来
+        就没有 ``price``/``save-word``，等待上限由 ``result_ready_timeout_ms``
+        决定，不再固定空转 2 秒。
+        """
         popup_class = self._class_of(popup)
-        if self._is_detail_view(popup):
-            # 自己发送的普通红包无法领取；立即返回，由调用方关闭详情页并继续。
-            return GrabResult(
-                status=GrabStatus.SELF_PACKET,
-                amount=None,
-                raw_text=None,
-                latency_ms=0,
-                popup_class=popup_class,
-                detail_view=True,
-            )
         deadline = time.monotonic() + max(0, timeout_ms) / 1000
         amount: Decimal | None = None
         status_text: str | None = None
         price_node: Any | None = None
         status_node: Any | None = None
-        while time.monotonic() < deadline:
+        texts: list[str] = []
+        attempt = 0
+        while True:
+            # 详情页判定要遍历子树，成本高于字段读取；首轮必查（多数详情页立即
+            # 渲染），之后每 4 轮（约 200ms）复查一次，兼顾动画期间晚渲染。
+            if attempt % 4 == 0 and self._is_detail_view(popup):
+                # 自己发送的红包无法领取；立即返回，由调用方关闭并继续。
+                return GrabResult(
+                    status=GrabStatus.SELF_PACKET,
+                    amount=None,
+                    raw_text=None,
+                    latency_ms=0,
+                    popup_class=popup_class,
+                    detail_view=True,
+                )
             price_node = find_descendant(
                 popup,
                 lambda node: PRICE_CLASS in (node.ClassName or ""),
@@ -443,9 +470,21 @@ class UiaAction:
             status_text = _first_text(status_node)
             if status_text or amount is not None:
                 break
-            time.sleep(0.1)
+            # 失败弹窗没有 price/save-word，读全文即可定性。每 4 轮读一次全文，
+            # 一旦命中已知文案就立刻返回，不再等满 result_ready_timeout_ms。
+            if attempt % 4 == 0:
+                texts = _collect_texts(popup)
+                joined = " | ".join(texts)
+                if texts and classify_result(joined) != GrabStatus.UNKNOWN:
+                    status_text = joined
+                    break
+            if time.monotonic() >= deadline:
+                break
+            time.sleep(POPUP_READY_POLL_INTERVAL_S)
+            attempt += 1
 
-        texts = _collect_texts(popup)
+        if not texts:
+            texts = _collect_texts(popup)
         joined_text = " | ".join(texts)
         if not status_text and joined_text:
             status_text = joined_text
@@ -464,7 +503,13 @@ class UiaAction:
             text_count=len(texts),
         )
 
-    def close(self, window: WindowInfo, popup: Any) -> bool:
+    def close(self, window: WindowInfo, popup: Any, *, wait: bool = True) -> bool:
+        """关闭结果弹窗。
+
+        ``wait=False`` 只发出关闭动作就返回，不等弹窗消失：实测弹窗打开期间消息
+        列表仍可正常扫描，把“等消失”的约 0.5 秒从领取热路径上挪走，由调用方在
+        下一次动作前确认（``find_popup``）并兜底。
+        """
         # 最小化窗口里的结果弹窗不暴露关闭按钮；短暂恢复窗口让 QQ 完成布局，
         # 弹窗通常会随恢复自动消失。处理完后恢复最小化，避免改变用户窗口状态。
         minimized = is_minimized(window.hwnd)
@@ -504,6 +549,8 @@ class UiaAction:
                 pattern.Invoke()
             except Exception:
                 return False
+            if not wait:
+                return True
             deadline = time.monotonic() + 1.5
             while time.monotonic() < deadline:
                 # 只对已知弹窗做存在性判定，避免每 100ms 一次全窗搜索。
